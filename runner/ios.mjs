@@ -307,7 +307,7 @@ if (PRIV) {
   }
   if (cookieError) note('private: ' + cookieError);
 }
-for (const [i, url] of urls.entries()) {
+pages: for (const [i, url] of urls.entries()) {
   const name = PRIV ? 'p' + String(i + 1).padStart(2, '0') : slug(url, i);
   const cur = newPage(url, name);
   results.pages.push(cur);
@@ -317,61 +317,75 @@ for (const [i, url] of urls.entries()) {
     continue;
   }
   console.log('[' + (i + 1) + '/' + urls.length + '] ' + (PRIV ? '' : url));
-  try {
-    if (PRIV && cookieError) {
-      cur.error = cookieError; // load nothing signed-in
-      saveResults(OUT, results);
-      continue;
-    }
-    if (hasWd) {
-      await wd('POST', '/session/' + sid + '/url', { url });
-      await sleep(2000);
-      if (PRIV) {
-        cur.settle = await waitSettled(() => exec('return (' + settleProbe.toString() + ')();'), sleep);
-      }
-      await exec('window.scrollTo(0, 0);');
-      cur.probe = await exec('return (' + probe.toString() + ')();');
-      for (let t = 0; t < 2 && cur.probe.challenge; t++) {
-        await sleep(12000);
-        cur.probe = await exec('return (' + probe.toString() + ')();');
-      }
-      cur.status = cur.probe.navStatus;
-      if (!cur.status && !PRIV) {
-        // Safari may not expose responseStatus: ask the server directly (same URL, from the runner).
-        try {
-          // Browser UA: some sites (Cloudflare bot rules, anti-scraping) answer 403 to a bare client.
-          const ua = await exec('return navigator.userAgent;').catch(() => 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1');
-          cur.status = (await fetch(url, { redirect: 'follow', headers: { 'user-agent': ua, accept: 'text/html' }, signal: AbortSignal.timeout(20000) })).status;
-          cur.statusSource = 'server request from the runner';
-        } catch (e) {
-          cur.error = 'unreachable: ' + String((e.cause && e.cause.code) || e.message).slice(0, 120);
-        }
-      }
-      const vh = cur.probe.innerHeight || 700;
-      const plan = segmentPlan(cur.probe.scrollHeight, vh, MAX_SEG);
-      cur.segmentsNeeded = plan.needed;
-      const segs = plan.count;
-      for (let k = 0; k < segs; k++) {
-        if (k > 0) await exec('window.scrollTo(0, arguments[0]);', [Math.round(k * vh * 0.9)]);
-        await sleep(k === 0 ? 300 : 700);
-        cur.shots.push(shot(name + '-' + String(k + 1).padStart(2, '0') + '.jpg'));
-      }
-    } else {
-      try {
-        run('xcrun', ['simctl', 'openurl', dev.udid, url]);
-      } catch (e) {
-        note('openurl failed once: ' + String(e.stderr || e.message).slice(0, 200));
-        await sleep(5000);
-        run('xcrun', ['simctl', 'openurl', dev.udid, url]);
-      }
-      await sleep(9000);
-      cur.shots.push(shot(name + '-01.jpg'));
-    }
-  } catch (e) {
-    cur.error = String(e.message || e).split('\n')[0].slice(0, 300);
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      cur.shots.push(shot(name + '-error.jpg'));
-    } catch {}
+      if (PRIV && cookieError) {
+        cur.error = cookieError; // load nothing signed-in
+        saveResults(OUT, results);
+        continue pages;
+      }
+      if (hasWd) {
+        await wd('POST', '/session/' + sid + '/url', { url });
+        await sleep(2000);
+        if (PRIV) {
+          cur.settle = await waitSettled(() => exec('return (' + settleProbe.toString() + ')();'), sleep);
+        }
+        await exec('window.scrollTo(0, 0);');
+        cur.probe = await exec('return (' + probe.toString() + ')();');
+        for (let t = 0; t < 2 && cur.probe.challenge; t++) {
+          await sleep(12000);
+          cur.probe = await exec('return (' + probe.toString() + ')();');
+        }
+        cur.status = cur.probe.navStatus;
+        if (!cur.status && !PRIV) {
+          // Safari may not expose responseStatus: ask the server directly (same URL, from the runner).
+          try {
+            // Browser UA: some sites (Cloudflare bot rules, anti-scraping) answer 403 to a bare client.
+            const ua = await exec('return navigator.userAgent;').catch(() => 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1');
+            cur.status = (await fetch(url, { redirect: 'follow', headers: { 'user-agent': ua, accept: 'text/html' }, signal: AbortSignal.timeout(20000) })).status;
+            cur.statusSource = 'server request from the runner';
+          } catch (e) {
+            cur.error = 'unreachable: ' + String((e.cause && e.cause.code) || e.message).slice(0, 120);
+          }
+        }
+        const vh = cur.probe.innerHeight || 700;
+        const plan = segmentPlan(cur.probe.scrollHeight, vh, MAX_SEG);
+        cur.segmentsNeeded = plan.needed;
+        const segs = plan.count;
+        for (let k = 0; k < segs; k++) {
+          if (k > 0) await exec('window.scrollTo(0, arguments[0]);', [Math.round(k * vh * 0.9)]);
+          await sleep(k === 0 ? 300 : 700);
+          cur.shots.push(shot(name + '-' + String(k + 1).padStart(2, '0') + '.jpg'));
+        }
+      } else {
+        try {
+          run('xcrun', ['simctl', 'openurl', dev.udid, url]);
+        } catch (e) {
+          note('openurl failed once: ' + String(e.stderr || e.message).slice(0, 200));
+          await sleep(5000);
+          run('xcrun', ['simctl', 'openurl', dev.udid, url]);
+        }
+        await sleep(9000);
+        cur.shots.push(shot(name + '-01.jpg'));
+      }
+    } catch (e) {
+      // A cold Safari on a busy macOS runner sometimes hangs the first WebDriver command of a page until the client
+      // timeout ("webdriver POST /url: ... aborted due to timeout") while the next try loads fine (Moc 2026-11-28: the
+      // same sha was green in the run before). Retry such a page once from a fresh load before calling it an error.
+      if (attempt === 0 && hasWd && !cur.shots.length && /^webdriver .*(abort|timeout)/i.test(String(e.message))) {
+        note('page ' + (i + 1) + ': WebDriver timed out (' + String(e.message).slice(0, 80) + '), retried once');
+        delete cur.probe;
+        delete cur.error;
+        cur.status = null;
+        await sleep(5000);
+        continue;
+      }
+      cur.error = String(e.message || e).split('\n')[0].slice(0, 300);
+      try {
+        cur.shots.push(shot(name + '-error.jpg'));
+      } catch {}
+    }
+    break;
   }
   saveResults(OUT, results);
 }
