@@ -26,6 +26,14 @@ export function open(key, blob) {
 // Windows' bsdtar packs and reads zips; Git's GNU tar writes the Vietnamese folder names Maestro uses.
 const gitTar = process.platform === 'win32' ? [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'usr', 'bin', 'tar.exe')].find((f) => fs.existsSync(f)) : null;
 export const unpackTar = gitTar || 'tar';
+// Git's GNU tar starts `gzip` through PATH for -z. A caller that did not start in Git Bash (the PTH deep-lane runner,
+// started detached with the plain Windows PATH) has no gzip: "tar (child): gzip: Cannot exec" and every result tarball
+// reads as "no results" (PTH 2026-11-29 03:26, 11-26, 11-25). Put Git's own usr/bin first.
+export const unpackEnv = (() => {
+  if (!gitTar) return process.env;
+  const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  return { ...process.env, [key]: path.dirname(gitTar) + path.delimiter + (process.env[key] || '') };
+})();
 export const tarBin = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
 
 /**
@@ -51,7 +59,7 @@ export function openArtifacts({ outDir, key, work, onApp, log }) {
           const target = path.join(outDir, m[2]);
           fs.mkdirSync(target, { recursive: true });
           fs.writeFileSync(path.join(target, 'r.tgz'), plain);
-          execFileSync(unpackTar, ['-xzf', 'r.tgz'], { cwd: target, stdio: ['ignore', 'pipe', 'pipe'] });
+          execFileSync(unpackTar, ['-xzf', 'r.tgz'], { cwd: target, env: unpackEnv, stdio: ['ignore', 'pipe', 'pipe'] });
           fs.rmSync(path.join(target, 'r.tgz'));
         }
       }
