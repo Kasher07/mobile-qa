@@ -147,8 +147,6 @@ export function accountForBuild(confs, st) {
   if (!conf) throw new Error('the Codemagic account of this build (#' + (st.cmAccount ?? '?') + ', app ' + (st.cmAppId ?? '?') + ') is not configured on this machine: build ' + st.buildId + ' keeps running there, read its result in Codemagic');
   return conf;
 }
-/** The first configured account (older callers). */
-export const codemagicConfig = () => codemagicConfigs()[0] || null;
 export function codemagic(cm, log) {
   const api = async (method, url, body) => {
     const r = await fetch('https://api.codemagic.io' + url, { method, headers: { 'x-auth-token': cm.token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });

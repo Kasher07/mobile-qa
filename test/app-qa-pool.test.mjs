@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { codemagic, codemagicConfig, codemagicConfigs } from '../bin/app-qa-lib.mjs';
+import { codemagic, codemagicConfigs } from '../bin/app-qa-lib.mjs';
 import { chooseIosLane, parseIosOn, pickLane, readClaims, usage, writeClaim } from '../bin/app-qa-pool.mjs';
 
 const NOW = Date.parse('2026-11-23T12:30:00Z');
@@ -136,12 +136,10 @@ test('codemagicConfigs: account 1 and every codemagic-<n> pair, in order; incomp
   const c = codemagicConfigs();
   assert.deepEqual(c.map((x) => [x.index, x.label, x.appId, x.workflowId]), [[1, '#1', 'app1', 'app-qa-ios'], [2, '#2', 'app2', 'app-qa-ios'], [3, '#3', 'app3', 'app-qa-ios']]);
   assert.equal(c[1].token, 'tok-2');
-  assert.equal(codemagicConfig().appId, 'app1'); // the old single-account call
 }));
 
 test('codemagicConfigs: CODEMAGIC_TOKEN is a single-account override; nothing configured = none', withKitDir(async (kit) => {
   assert.deepEqual(codemagicConfigs(), []);
-  assert.equal(codemagicConfig(), null);
   put(kit, 1, 'app1');
   put(kit, 2, 'app2');
   process.env.CODEMAGIC_TOKEN = 'from-env';

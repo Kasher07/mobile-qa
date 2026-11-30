@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runPrivate } from './private-qa.mjs';
-import { parseFlows, readStepDocs, mergeStepDocs, reportFlows, flowCountIssue, clean, FlowError, LIMITS as FLOW_LIMITS } from '../runner/flows.mjs';
+import { parseFlows, readStepDocs, mergeStepDocs, reportFlows, flowCountIssue, clean, FlowError } from '../runner/flows.mjs';
 
 const REPO = process.env.MOBILE_QA_REPO || 'Kasher07/mobile-qa';
 const ACCOUNT = process.env.MOBILE_QA_ACCOUNT || 'Kasher07';

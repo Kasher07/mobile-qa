@@ -32,7 +32,6 @@ test('overlapping background runs: run 2 planned on run 1\'s content moves the p
   writeLastPass(APP, 'ios', B0);
   // run 1 starts from the last pass B0, run 2 (started while run 1 is in flight) from run 1's pending content S1
   writePendingIos(APP, S1, 'r1');
-  const base1 = fileMapHash(B0);
   assert.deepEqual(readPendingIos(APP), S1);
   writePendingIos(APP, S2, 'r2');
   const base2 = fileMapHash(readPendingIosAll(APP).find((p) => p.rid === 'r1').files);

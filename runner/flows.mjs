@@ -369,7 +369,6 @@ function guardBody(KEY, ALLOW) {
   return { ok: true, already: false };
 }
 export const guardSource = (key, allow = null) => 'return (' + guardBody.toString() + ')(' + JSON.stringify(key) + ', ' + JSON.stringify(allow) + ');';
-export const guardCheck = (key) => 'return Object.prototype.hasOwnProperty.call(window, ' + JSON.stringify(key) + ');';
 export const guardRead = (key) => 'var g = window[' + JSON.stringify(key) + ']; return g ? { b: g.blocked.slice(), a: g.allowed.slice() } : null;';
 export const newGuardKey = () => '__mq' + randomBytes(9).toString('hex');
 

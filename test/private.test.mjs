@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
 import { sealJob, openJob, seal, unseal, resultAad, checkPrivateTarget, cookiesFor, buildJob, allowedLine, sealDir, toWebDriverCookies, toPlaywrightCookies, validateJob, loadPrivateJob, takeSecrets, cookieTargetOk, isBlockedWrite, untrusted, leakVerdict, sameHost, rawArtifactLeaks, maskCommand } from '../runner/private.mjs';
 import { leakScan, acquireLock, makeCleaner, listPrivateRuns } from '../bin/private-qa.mjs';
