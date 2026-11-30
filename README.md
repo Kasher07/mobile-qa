@@ -165,6 +165,27 @@ The client dispatches `.github/workflows/mobile-qa.yml`, waits, downloads the ar
 and screenshots do not stay public. Only public URLs are accepted (no localhost, private IPs, credentials or
 secret-looking query parameters).
 
+## Store build for iOS without EAS's cloud builders (bin/store-ios.mjs)
+
+When the EAS free plan's iOS builds run out for the month, `store-ios` runs `eas build --local` + `eas submit` on a hosted
+Mac: signed with the credentials stored on EAS, uploaded to App Store Connect (TestFlight) with the App Store Connect key
+stored on EAS. Nothing to set up on the app side.
+
+```bash
+EXPO_TOKEN=... node bin/store-ios.mjs --app <expo project dir> [--profile production] [--lane auto|github|codemagic]
+```
+
+- **GitHub** (workflow `eas-store-ios`, runner `xcode-27`): free on this public repo; the log shows only step outcomes, the
+  build and submit logs come back sealed into `--out`. The xcode-27 image is a preview and can queue: with `--lane auto` a
+  job no runner picked up within `--github-queue-min` (15) minutes is cancelled and **Codemagic** (workflow `eas-store-ios` in
+  `codemagic.yaml`, Xcode 27.2, the first account of the kit folder) builds instead, if it has 90 free minutes left.
+- **Xcode must match EAS's image** (`--xcode`, default 27.1 = `macos-tahoe-26.6-xcode-27.1` on 2026-11-30). Expo SDK 58 does not
+  build with Xcode 26.x (expo-modules-jsi: "sending 'slot' risks causing data races"); `macos-26`/`macos-15-intel` have only 26.x.
+- Found on the first runs (2026-11-30): the default local-build dir under `/var/folders` breaks expo-widgets (Metro resolves
+  `/private/var`), so the build runs in a real path; fastlane needs `FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT=120` on hosted Macs.
+- The temporary release is `store-*`, not `app-qa-*`: it does not hold app-qa's lock. The repo secrets `STORE_KEY` and
+  `EXPO_TOKEN` exist only while a GitHub run needs them. Codemagic gets `EXPO_TOKEN` as a build variable (private to the account).
+
 ## App QA (bin/app-qa.mjs): where the iOS half runs
 
 `app-qa` runs an Expo app's Maestro flows on real release builds. Android always runs on the GitHub emulator (one job

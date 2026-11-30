@@ -8,7 +8,8 @@ import fs from 'node:fs';
 
 const tag = process.env.ASSET_TAG || '';
 const keyHex = process.env.APP_QA_KEY || '';
-if (!/^app-qa-[A-Za-z0-9-]{4,80}$/.test(tag)) throw new Error('bad ASSET_TAG');
+// app-qa-*: app-qa runs (the tag is their lock); store-*: store builds (bin/store-ios.mjs), which must not hold app-qa's lock.
+if (!/^(app-qa|store)-[A-Za-z0-9-]{4,80}$/.test(tag)) throw new Error('bad ASSET_TAG');
 if (!/^[0-9a-f]{64}$/.test(keyHex)) throw new Error('APP_QA_KEY missing or malformed');
 const tmp = process.env.RUNNER_TEMP || '.';
 

@@ -1,28 +1,32 @@
-# Store build of an Expo app on a GitHub macOS runner (2026-11-30, PTH Home 1.2.0: EAS's free iOS cloud builds ran out for the month).
-# Started only by a KIT script (workflow_dispatch), which sets the repo secrets STORE_KEY (AES key of the encrypted app, same
-# format as app-qa) and EXPO_TOKEN for the run and replaces them afterwards. "eas build --local" signs with the credentials
-# stored on EAS; "eas submit" uploads the .ipa to App Store Connect (TestFlight) with the App Store Connect key stored on EAS.
-# Status 2026-11-30: not green yet. Five PTH runs: arm64 pool gave no runner twice (15 min queue, then cancelled); /var symlink
-# and fastlane timeout fixed below; the last run stopped in Xcode 26.3's Swift compiler on expo-modules-jsi ("sending 'slot' risks
-# causing data races"), which EAS's own image does not hit. Next step: pin the Xcode EAS uses for the SDK.
-# The public log shows only step outcomes: build output goes to files that are sealed (encrypted) before upload, the .ipa is
-# never uploaded as an artifact.
+# Store build of an Expo app (iOS) on a GitHub macOS runner. Started only by bin/store-ios.mjs (workflow_dispatch), which sets
+# the repo secrets STORE_KEY (AES key of the encrypted app, same format as app-qa) and EXPO_TOKEN for the run and deletes them
+# afterwards. "eas build --local" signs with the credentials stored on EAS; "eas submit" uploads the .ipa to App Store Connect
+# (TestFlight) with the App Store Connect key stored on EAS. The public log shows only step outcomes: build output goes to files
+# that are sealed (encrypted) before upload; the .ipa is never uploaded.
+# Xcode must match EAS's own image (2026-11-30: macos-tahoe-26.6-xcode-27.1); Xcode 26.x fails in expo-modules-jsi (SDK 58,
+# "sending 'slot' risks causing data races"), so the default runner is the xcode-27 image and the job stops early without Xcode 27.
 name: eas-store-ios
 run-name: eas-store-ios ${{ inputs.asset_tag }}
 on:
   workflow_dispatch:
     inputs:
       asset_tag:
-        description: release tag holding app.tgz.enc
+        description: release tag holding app.tgz.enc (store-*)
         required: true
       runner:
-        description: macOS runner label (macos-26 arm64; macos-15-intel when the arm64 pool has no capacity)
-        default: macos-26
+        description: runner label with Xcode 27 (xcode-27 preview image)
+        default: xcode-27
+      xcode:
+        description: Xcode version to select, the one EAS uses (falls back to the newest 27.x)
+        default: '27.1'
+      profile:
+        description: eas.json build profile
+        default: production
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -31,11 +35,13 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 26
-      - name: Newest Xcode 26
+      - name: Select Xcode
+        env:
+          WANT: ${{ inputs.xcode }}
         run: |
-          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
-          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
-          xcodebuild -version | head -1
+          X=$(ls -d "/Applications/Xcode_$WANT.app" 2>/dev/null || ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$X" ]; then echo "no Xcode 27 on this runner:"; ls -d /Applications/Xcode*.app; exit 1; fi
+          sudo xcode-select -s "$X"; xcodebuild -version | head -1
       - name: Fetch and decrypt the app
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,27 +55,29 @@ jobs:
         working-directory: app
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          PROFILE: ${{ inputs.profile }}
           EAS_NO_VCS: '1'
           EXPO_NO_TELEMETRY: '1'
-          # The Intel runners answer "xcodebuild -showBuildSettings" slower than fastlane's default 3 s base timeout (2026-11-30)
+          # fastlane's 3 s base timeout for "xcodebuild -showBuildSettings" is too short on hosted runners (2026-11-30)
           FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: '120'
           FASTLANE_XCODEBUILD_SETTINGS_RETRIES: '4'
         # The default working dir is under /var/folders, a symlink to /private/var: expo-widgets names its layouts by the /var
-        # path and Metro resolves the real one, so the archive failed with "Unable to resolve module .../PthMagazine.tsx" (2026-11-30).
+        # path and Metro resolves the real one ("Unable to resolve module .../src/widgets/ios/*.tsx", 2026-11-30).
         run: |
           set +e
           export EAS_LOCAL_BUILD_WORKINGDIR="$(cd "$RUNNER_TEMP" && pwd -P)/eas-build"
-          npx --yes eas-cli@latest build --local --platform ios --profile production --non-interactive --output "$RUNNER_TEMP/app.ipa" > "$RUNNER_TEMP/build.log" 2>&1
-          rc=$?; grep -E "Build successful|BUILD (SUCCEEDED|FAILED)|ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | tail -2; exit $rc
+          npx --yes eas-cli@latest build --local --platform ios --profile "$PROFILE" --non-interactive --output "$RUNNER_TEMP/app.ipa" > "$RUNNER_TEMP/build.log" 2>&1
+          rc=$?; grep -E "Build successful|ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | tail -2; exit $rc
       - name: Submit to App Store Connect (eas submit)
         working-directory: app
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          PROFILE: ${{ inputs.profile }}
           EAS_NO_VCS: '1'
           EXPO_NO_TELEMETRY: '1'
         run: |
           set +e
-          npx --yes eas-cli@latest submit --platform ios --profile production --path "$RUNNER_TEMP/app.ipa" --non-interactive > "$RUNNER_TEMP/submit.log" 2>&1
+          npx --yes eas-cli@latest submit --platform ios --profile "$PROFILE" --path "$RUNNER_TEMP/app.ipa" --non-interactive > "$RUNNER_TEMP/submit.log" 2>&1
           rc=$?; echo "submit exit $rc"; exit $rc
       - name: Seal the logs
         if: always()

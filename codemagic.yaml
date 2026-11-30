@@ -67,3 +67,40 @@ workflows:
     artifacts:
       - sealed/*.enc
 
+  # Store build of an Expo app (iOS): the second lane of bin/store-ios.mjs, when GitHub has no xcode-27 runner free. Build
+  # variables: ASSET_TAG (store-*), APP_QA_KEY, EXPO_TOKEN, PROFILE. Same recipe as .github/workflows/eas-store-ios.yml; the
+  # Codemagic log is private to the account, so the build and submit output is printed only on a failure (last 80 lines).
+  eas-store-ios:
+    name: EAS local store build (iOS)
+    instance_type: mac_mini_m2
+    max_build_duration: 90
+    environment:
+      xcode: 27.2
+      node: 24
+      vars:
+        QA_REPO: Kasher07/mobile-qa
+        EXPO_NO_TELEMETRY: '1'
+        CI: '1'
+        FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: '120'
+        FASTLANE_XCODEBUILD_SETTINGS_RETRIES: '4'
+    scripts:
+      - name: Fetch and decrypt the app
+        script: |
+          set -euo pipefail
+          mkdir -p /tmp/store
+          RUNNER_TEMP=/tmp/store env -u EXPO_TOKEN node runner/app-fetch.mjs
+      - name: Install dependencies
+        script: cd app && env -u APP_QA_KEY -u EXPO_TOKEN npm ci --no-audit --no-fund --loglevel=error
+      - name: Build the signed .ipa (eas build --local)
+        script: |
+          cd app
+          export EAS_NO_VCS=1 EAS_LOCAL_BUILD_WORKINGDIR="$(cd /tmp/store && pwd -P)/eas-build"
+          env -u APP_QA_KEY npx --yes eas-cli@latest build --local --platform ios --profile "${PROFILE:-production}" --non-interactive --output /tmp/store/app.ipa > /tmp/store/build.log 2>&1 || { tail -80 /tmp/store/build.log; exit 1; }
+          grep -E "Build successful" /tmp/store/build.log | tail -1
+      - name: Submit to App Store Connect (eas submit)
+        script: |
+          cd app
+          EAS_NO_VCS=1 env -u APP_QA_KEY npx --yes eas-cli@latest submit --platform ios --profile "${PROFILE:-production}" --path /tmp/store/app.ipa --non-interactive > /tmp/store/submit.log 2>&1 || { tail -80 /tmp/store/submit.log; exit 1; }
+          tail -5 /tmp/store/submit.log
+      - name: Remove the app
+        script: rm -rf app /tmp/store
