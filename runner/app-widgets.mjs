@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // app-qa widget step (shard pass "widgets"): puts the app's home-screen widgets on the device, photographs them and runs
 // the app's optional widget flows. Called by runner/app-android.sh (emulator up, app installed, launchers off) and by
-// runner/app-widgets-ios.sh (simulator booted, app installed).
+// runner/app-ios.sh and runner/app-ios-seq.sh (simulator booted, app installed).
 //   node runner/app-widgets.mjs android|ios
 // env: OUT (result folder), APP_ID, WIDGETS (JSON from bin/app-qa.mjs, see widgetPlan in bin/app-qa-widgets.mjs),
 //      FLOWS (the app's .maestro folder), UDID (iOS).

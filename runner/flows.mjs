@@ -17,7 +17,6 @@ export const LIMITS = {
   holdMsMax: 3000,
   holdMsDefault: 600,
   allowPostMax: 5,
-  shotNameMax: 40,
   jsonBytes: 20000, // a workflow dispatch carries 65535 bytes in all
 };
 
