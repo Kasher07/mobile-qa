@@ -48,6 +48,9 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_NO_VCS: '1'
           EXPO_NO_TELEMETRY: '1'
+          # The Intel runners answer "xcodebuild -showBuildSettings" slower than fastlane's default 3 s base timeout (2026-11-30)
+          FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: '120'
+          FASTLANE_XCODEBUILD_SETTINGS_RETRIES: '4'
         # The default working dir is under /var/folders, a symlink to /private/var: expo-widgets names its layouts by the /var
         # path and Metro resolves the real one, so the archive failed with "Unable to resolve module .../PthMagazine.tsx" (2026-11-30).
         run: |
