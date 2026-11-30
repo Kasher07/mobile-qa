@@ -12,11 +12,14 @@ on:
       asset_tag:
         description: release tag holding app.tgz.enc
         required: true
+      runner:
+        description: macOS runner label (macos-26 arm64; macos-15-intel when the arm64 pool has no capacity)
+        default: macos-26
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -25,6 +28,11 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 26
+      - name: Newest Xcode 26
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
+          xcodebuild -version | head -1
       - name: Fetch and decrypt the app
         env:
           GH_TOKEN: ${{ github.token }}
