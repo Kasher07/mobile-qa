@@ -2,6 +2,9 @@
 # Started only by a KIT script (workflow_dispatch), which sets the repo secrets STORE_KEY (AES key of the encrypted app, same
 # format as app-qa) and EXPO_TOKEN for the run and replaces them afterwards. "eas build --local" signs with the credentials
 # stored on EAS; "eas submit" uploads the .ipa to App Store Connect (TestFlight) with the App Store Connect key stored on EAS.
+# Status 2026-11-30: not green yet. Five PTH runs: arm64 pool gave no runner twice (15 min queue, then cancelled); /var symlink
+# and fastlane timeout fixed below; the last run stopped in Xcode 26.3's Swift compiler on expo-modules-jsi ("sending 'slot' risks
+# causing data races"), which EAS's own image does not hit. Next step: pin the Xcode EAS uses for the SDK.
 # The public log shows only step outcomes: build output goes to files that are sealed (encrypted) before upload, the .ipa is
 # never uploaded as an artifact.
 name: eas-store-ios
