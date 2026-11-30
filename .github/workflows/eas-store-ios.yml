@@ -40,8 +40,11 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_NO_VCS: '1'
           EXPO_NO_TELEMETRY: '1'
+        # The default working dir is under /var/folders, a symlink to /private/var: expo-widgets names its layouts by the /var
+        # path and Metro resolves the real one, so the archive failed with "Unable to resolve module .../PthMagazine.tsx" (2026-11-30).
         run: |
           set +e
+          export EAS_LOCAL_BUILD_WORKINGDIR="$(cd "$RUNNER_TEMP" && pwd -P)/eas-build"
           npx --yes eas-cli@latest build --local --platform ios --profile production --non-interactive --output "$RUNNER_TEMP/app.ipa" > "$RUNNER_TEMP/build.log" 2>&1
           rc=$?; grep -E "Build successful|BUILD (SUCCEEDED|FAILED)|ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | tail -2; exit $rc
       - name: Submit to App Store Connect (eas submit)
