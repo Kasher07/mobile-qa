@@ -1,0 +1,71 @@
+# Store build of an Expo app on a GitHub macOS runner (2026-11-30, PTH Home 1.2.0: EAS's free iOS cloud builds ran out for the month).
+# Started only by a KIT script (workflow_dispatch), which sets the repo secrets STORE_KEY (AES key of the encrypted app, same
+# format as app-qa) and EXPO_TOKEN for the run and replaces them afterwards. "eas build --local" signs with the credentials
+# stored on EAS; "eas submit" uploads the .ipa to App Store Connect (TestFlight) with the App Store Connect key stored on EAS.
+# The public log shows only step outcomes: build output goes to files that are sealed (encrypted) before upload, the .ipa is
+# never uploaded as an artifact.
+name: eas-store-ios
+run-name: eas-store-ios ${{ inputs.asset_tag }}
+on:
+  workflow_dispatch:
+    inputs:
+      asset_tag:
+        description: release tag holding app.tgz.enc
+        required: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 26
+      - name: Fetch and decrypt the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_QA_KEY: ${{ secrets.STORE_KEY }}
+          ASSET_TAG: ${{ inputs.asset_tag }}
+        run: node runner/app-fetch.mjs
+      - name: Install dependencies
+        working-directory: app
+        run: npm ci --no-audit --no-fund --loglevel=error > "$RUNNER_TEMP/npm.log" 2>&1 || { echo "npm ci failed"; exit 1; }
+      - name: Build the signed .ipa (eas build --local)
+        working-directory: app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_NO_VCS: '1'
+          EXPO_NO_TELEMETRY: '1'
+        run: |
+          set +e
+          npx --yes eas-cli@latest build --local --platform ios --profile production --non-interactive --output "$RUNNER_TEMP/app.ipa" > "$RUNNER_TEMP/build.log" 2>&1
+          rc=$?; grep -E "Build successful|BUILD (SUCCEEDED|FAILED)|ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | tail -2; exit $rc
+      - name: Submit to App Store Connect (eas submit)
+        working-directory: app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_NO_VCS: '1'
+          EXPO_NO_TELEMETRY: '1'
+        run: |
+          set +e
+          npx --yes eas-cli@latest submit --platform ios --profile production --path "$RUNNER_TEMP/app.ipa" --non-interactive > "$RUNNER_TEMP/submit.log" 2>&1
+          rc=$?; echo "submit exit $rc"; exit $rc
+      - name: Seal the logs
+        if: always()
+        env:
+          APP_QA_KEY: ${{ secrets.STORE_KEY }}
+        run: |
+          mkdir -p sealed
+          tar -czf "$RUNNER_TEMP/logs.tgz" -C "$RUNNER_TEMP" $(cd "$RUNNER_TEMP" && ls *.log 2>/dev/null)
+          node runner/app-crypt.mjs seal "$RUNNER_TEMP/logs.tgz" sealed/logs.enc
+          rm -rf app "$RUNNER_TEMP/app.ipa"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: sealed-logs
+          path: sealed/logs.enc
+          retention-days: 3
