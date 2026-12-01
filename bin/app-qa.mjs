@@ -297,7 +297,12 @@ const keepShell = (platform, tgz) => {
 let runId = null;
 let dispatched = false;
 let cmBuildId = null;
+// handedOff: the iOS half belongs to the detached background process (it deletes the release). cmDone: the foreground
+// Codemagic build finished, so cleanup has nothing to cancel; the release is still this call's to delete. One flag for both
+// left the release (the lock) behind after every foreground Codemagic run, and the next call waited 25 min and gave up
+// (PTH deep lane 2026-12-01: b540181b, 55e589f7 "exit 75", lock app-qa-aq-20261201033135-5f65 kept for 2 h).
 let handedOff = false;
+let cmDone = false;
 let ghDoneFile = null;
 // keySet: this call put its key in APP_QA_KEY. lockGiven: it gave the lock away (release renamed '... ios-background'),
 // so another call may own APP_QA_KEY now. cleanup replaces the key only when both say it is still ours.
@@ -312,7 +317,7 @@ const findRun = () => JSON.parse(gh(['run', 'list', '-R', REPO, '-w', WORKFLOW, 
 let cleaning = null;
 function cleanup() {
   cleaning ??= (async () => {
-    if (cmBuildId && !handedOff) { try { await cm.cancel(cmBuildId); log('Codemagic build cancelled'); } catch { /* finished or gone */ } }
+    if (cmBuildId && !handedOff && !cmDone) { try { await cm.cancel(cmBuildId); log('Codemagic build cancelled'); } catch { /* finished or gone */ } }
     if (!runId && dispatched) { try { runId = findRun(); } catch { /* below */ } }
     if (runId && !opts.keep) {
       try {
@@ -430,7 +435,7 @@ try {
   }
   if (cm && !iosBackground) {
     const build = await cm.wait(cmBuildId);
-    handedOff = true; // finished: nothing to cancel
+    cmDone = true; // finished: nothing to cancel (the release stays ours to delete)
     await cm.download(build, work, outDir);
   }
   // Artifacts are sealed with this run's key: open them here.

@@ -15,6 +15,20 @@ test('app-qa cleanup replaces APP_QA_KEY before it deletes the release (the lock
   assert.ok(key < rel, 'the key is replaced first');
 });
 
+test('a foreground Codemagic run gives its release (the lock) back: only the background iOS hand-off keeps it', () => {
+  const src = fs.readFileSync(path.join(import.meta.dirname, '..', 'bin', 'app-qa.mjs'), 'utf8');
+  const fg = src.slice(src.indexOf('if (cm && !iosBackground)'));
+  const block = fg.slice(0, fg.indexOf('}'));
+  assert.ok(block.includes('cm.wait('), 'foreground Codemagic block found');
+  assert.ok(!/handedOff\s*=\s*true/.test(block), 'finishing in the foreground is not a hand-off');
+  const assigns = [...src.matchAll(/handedOff\s*=\s*true/g)];
+  assert.equal(assigns.length, 1, 'only the background spawn hands off');
+  const bg = src.slice(src.indexOf('if (iosBackground) {'), src.indexOf('if (iosBackground) {') + 2500);
+  assert.ok(/handedOff\s*=\s*true/.test(bg), 'the background spawn sets it');
+  const body = src.slice(src.indexOf('function cleanup()'), src.indexOf('function cleanup()') + 3000);
+  assert.match(body, /if \(!handedOff\) \{ try \{ gh\(\['release', 'delete', tag/);
+});
+
 test('lockHolder: the oldest live app-qa release holds the repo; background iOS and old releases do not count', () => {
   const now = Date.parse('2026-11-27T09:20:00Z');
   const r = (tagName, createdAt, name = tagName) => ({ tagName, createdAt, name });
