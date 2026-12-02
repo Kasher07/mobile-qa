@@ -121,7 +121,14 @@ const files = execFileSync('git', ['-C', appDir, 'ls-files', '-co', '--exclude-s
   .split('\0').filter((f) => f && fs.existsSync(path.join(appDir, f)));
 // Never ship credentials to a runner, even encrypted: build code there could read them.
 const SECRETISH = /(^|\/)(\.env(\..*)?|.*\.(keystore|jks|p8|p12|pem|key|mobileprovision)|credentials\.json|google-services\.json|GoogleService-Info\.plist|.*service-account.*\.json)$/i;
-const risky = files.filter((f) => SECRETISH.test(f));
+// A .pem holding only certificates (no private key) is public by design, e.g. the expo-updates code-signing certificate
+// that the app build must bundle (PTH mobile/certs/ota-certificate.pem): it is not a credential.
+const publicCertOnly = (f) => {
+  if (!/\.pem$/i.test(f)) return false;
+  const text = fs.readFileSync(path.join(appDir, f), 'utf8');
+  return /-----BEGIN CERTIFICATE-----/.test(text) && !/PRIVATE KEY|-----BEGIN (?!CERTIFICATE-----)/.test(text);
+};
+const risky = files.filter((f) => SECRETISH.test(f) && !publicCertOnly(f));
 if (risky.length) throw new Error('refusing to send credential-like files: ' + risky.join(', ') + ' (ignore or move them)');
 const current = snapshot(appDir, files);
 const toShards = (light, dark) => [...light.map((flow) => ({ flow, pass: 'light' })), ...dark.map((flow) => ({ flow, pass: 'dark' }))];
