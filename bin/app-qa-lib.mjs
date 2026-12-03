@@ -89,6 +89,30 @@ export function clearStaleResults(outDir) {
   return removed;
 }
 
+/**
+ * A finished GitHub run that somebody cancelled from outside (the Actions "Cancel workflow" button or `gh run cancel` from another
+ * call or session) says nothing about the app: no flow ran to a verdict. Returns the sentence for the error, or null when the run
+ * did not end that way. A job that failed or timed out makes it an ordinary failed run (its own log says why).
+ * PTH deep lane 2026-12-03 (b76937dc, twice): every shard "no results", read as a red release.
+ */
+export function cancelledFromOutside(view) {
+  if (!view || view.status !== 'completed' || view.conclusion !== 'cancelled') return null;
+  const jobs = (view.jobs || []).filter((j) => j.conclusion !== 'skipped');
+  if (jobs.some((j) => j.conclusion && !['success', 'cancelled'].includes(j.conclusion))) return null;
+  return 'the GitHub run was cancelled from outside this call (not by a timeout or a failing job); no flow ran to a verdict';
+}
+
+/**
+ * Wall-clock limit of one call, from its start: --max-min / APP_QA_MAX_MIN (minutes). The caller (PTH kit-verify) kills a call
+ * that runs past its own limit, and a killed call cannot cancel its run or give the lock (release) back: the next calls then wait
+ * up to 3 h behind it (a8c04b3b and 689a9d6c, 2026-12-03, killed at 4500 s). A call that stops itself first cleans up.
+ * Returns the epoch ms of the deadline, or Infinity when no limit is set.
+ */
+export function callDeadline(startedMs, maxMin) {
+  const n = Number(maxMin);
+  return Number.isFinite(n) && n > 0 ? startedMs + n * 60000 : Infinity;
+}
+
 /** Logs one line per flow and returns true when every flow of the platform passed. */
 export function summarize({ outDir, platform, shards, log }) {
   let ok = shards.length > 0;

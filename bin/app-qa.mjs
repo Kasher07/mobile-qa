@@ -7,7 +7,10 @@
 //
 // Usage: node bin/app-qa.mjs --app <expo project dir> [--changed | --flows a,b [--dark a,b]] [--platforms ios,android]
 //        [--ios background|wait] [--ios-on codemagic|codemagic:<n>|github] [--full] [--out DIR] [--app-id <id>] [--keep]
-//        [--widgets all|Name,...] [--perf]
+//        [--widgets all|Name,...] [--perf] [--max-min N]
+//   --max-min N  (env APP_QA_MAX_MIN) stop this call by itself after N minutes, lock wait included: it cancels its own run, gives the
+//              lock back and exits 2 ("could not check"). A caller that kills the call at its own time limit leaves the run and the
+//              lock behind (PTH 2026-12-03); give N a few minutes less than that limit.
 //   --perf     Android only, off by default: frame times of the flows from `dumpsys gfxinfo` (janky %, p50/p90/p95/p99, slow UI /
 //              draw counts): the whole flow, plus every label the flow asks for with
 //              `- evalScript: ${http.get('http://127.0.0.1:18765/reset?label=x')}` ... `/dump?label=x`. It also puts the
@@ -43,7 +46,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
+import { callDeadline, cancelledFromOutside, clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
@@ -78,6 +81,7 @@ function parseArgs(argv) {
     else if (a === '--plan-only') o.planOnly = true;
     else if (a === '--widgets') o.widgets = argv[++i];
     else if (a === '--perf') o.perf = true;
+    else if (a === '--max-min') o.maxMin = argv[++i];
     else throw new Error('unknown option ' + a);
   }
   if (!o.app) throw new Error('--app <expo project dir> is required');
@@ -88,13 +92,18 @@ function parseArgs(argv) {
   if (!/^(risk|always)$/.test(o.iosWhen)) throw new Error('--ios-when must be risk or always');
   if (!/^(vi|en)$/.test(o.lang)) throw new Error('--lang must be vi or en');
   if (o.changed && o.flows) throw new Error('--changed and --flows exclude each other');
+  if (o.maxMin != null && !(Number(o.maxMin) > 0)) throw new Error('--max-min takes a number of minutes');
   if (o.perf && !o.platforms.includes('android')) throw new Error('--perf measures the Android emulator: add android to --platforms');
   if (o.widgets != null && !/^(all|[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*)$/.test(o.widgets)) throw new Error('--widgets takes all or widget names, comma-separated');
   return o;
 }
 
+// An error thrown before the main try block (a refused file, a bad app.json, a bad option) is "could not check" (2), never Node's default
+// exit 1, which callers read as "a flow failed" (PTH 2026-12-02: certs/ota-certificate.pem, 13 reds with no flow result).
+process.on('uncaughtException', (e) => { console.log('[app-qa] error: ' + (e && e.message ? e.message : e)); process.exit(2); });
 const opts = parseArgs(process.argv.slice(2));
 const started = Date.now();
+const deadlineAt = callDeadline(started, opts.maxMin ?? process.env.APP_QA_MAX_MIN);
 const appDir = path.resolve(opts.app);
 const appJson = JSON.parse(fs.readFileSync(path.join(appDir, 'app.json'), 'utf8')).expo;
 const appId = opts.appId || appJson.ios?.bundleIdentifier || appJson.android?.package;
@@ -234,7 +243,7 @@ const LOCK_WAIT_MS = Math.max(0, Number(process.env.APP_QA_LOCK_WAIT_MIN ?? 25))
 // the release in that gap would let the next call's key be overwritten (2026-11-27).
 const ORPHAN_CONFIRM_MS = 30000;
 const orphanSeen = new Map();
-async function sweepAndLock(waitUntil = Date.now() + LOCK_WAIT_MS) {
+async function sweepAndLock(waitUntil = Math.min(Date.now() + LOCK_WAIT_MS, deadlineAt)) {
   for (let attempt = 0; ; attempt++) {
     const runs = JSON.parse(gh(['run', 'list', '-R', REPO, '-w', WORKFLOW, '-L', '50', '--json', 'databaseId,displayTitle,status,createdAt,updatedAt']));
     for (const r of runs) {
@@ -269,7 +278,7 @@ async function sweepAndLock(waitUntil = Date.now() + LOCK_WAIT_MS) {
 // earlier one and that run could not decrypt its app. The release is the lock: create it, then only the oldest app-qa
 // release holds the repo (lockHolder); any other call deletes its own release and waits again. The key is set after this.
 async function acquireLock(createRelease) {
-  const waitUntil = Date.now() + LOCK_WAIT_MS; // one deadline for every retry
+  const waitUntil = Math.min(Date.now() + LOCK_WAIT_MS, deadlineAt); // one deadline for every retry
   const holderNow = async () => {
     for (let t = 0; t < 5; t++) {
       const rels = JSON.parse(gh(['release', 'list', '-R', REPO, '-L', '100', '--json', 'tagName,createdAt,publishedAt,name']));
@@ -378,7 +387,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, (
 async function waitGithub() {
   let last = '';
   let apiErrors = 0;
-  const deadline = Date.now() + 150 * 60000;
+  const deadline = Math.min(Date.now() + 150 * 60000, deadlineAt);
   for (;;) {
     let v;
     try {
@@ -395,6 +404,9 @@ async function waitGithub() {
     const line = jobs.map((j) => j.name + ':' + (j.conclusion || j.status) + (j.steps?.find((s) => s.status === 'in_progress') ? ' (' + j.steps.find((s) => s.status === 'in_progress').name + ')' : '')).join(' | ');
     if (line !== last) { log(line); last = line; }
     if (v.status === 'completed') {
+      const outside = cancelledFromOutside(v);
+      // Someone else cancelled the run: nothing to download or read, and no verdict on the app (exit 2, not a red release).
+      if (outside) throw new Error(outside + ' (run ' + runId + ')');
       // Where the time went, per job and step (the run itself is deleted afterwards).
       const t0 = Date.parse(jobs.map((j) => j.startedAt).filter(Boolean).sort()[0] || 0);
       const mins = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 6000) / 10;
@@ -411,7 +423,7 @@ async function waitGithub() {
       gh(['run', 'download', String(runId), '-R', REPO, '-D', outDir]);
       return;
     }
-    if (Date.now() > deadline) throw new Error('timed out');
+    if (Date.now() > deadline) throw new Error('timed out after ' + Math.round((Date.now() - started) / 60000) + ' min' + (deadline === deadlineAt ? ' (--max-min)' : ''));
     await sleep(10000);
   }
 }
