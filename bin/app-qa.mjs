@@ -7,7 +7,13 @@
 //
 // Usage: node bin/app-qa.mjs --app <expo project dir> [--changed | --flows a,b [--dark a,b]] [--platforms ios,android]
 //        [--ios background|wait] [--ios-on codemagic|codemagic:<n>|github] [--full] [--out DIR] [--app-id <id>] [--keep]
-//        [--widgets all|Name,...]
+//        [--widgets all|Name,...] [--perf]
+//   --perf     Android only, off by default: frame times of the flows from `dumpsys gfxinfo` (janky %, p50/p90/p95/p99, slow UI /
+//              draw counts): the whole flow, plus every label the flow asks for with
+//              `- evalScript: ${http.get('http://127.0.0.1:18765/reset?label=x')}` ... `/dump?label=x`. It also puts the
+//              emulator's animation scales back to 1.0 (the CI emulator has 0, which Reanimated reads as "reduce motion").
+//              Results: <out>/android-<pass>-<flow>/perf/{perf.json,perf.md,gfxinfo-<label>.txt}; the summary prints them.
+//              How: runner/perf-gfx.mjs, runner/app-android.sh.
 //   --changed  only the flows the files changed since that platform's last passing run need (.maestro/flows-map.json);
 //              nothing changed that a flow covers = no run at all
 //   --flows    these flows (light), --dark these again in dark mode with the largest text
@@ -51,7 +57,7 @@ const log = makeLog('app-qa');
 const FLOWS_RE = /^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$/;
 
 function parseArgs(argv) {
-  const o = { app: null, platforms: 'ios,android', out: null, appId: null, keep: false, iosRunner: 'macos-26', flows: null, dark: null, changed: false, full: false, iosOn: null, ios: 'background', iosWhen: 'always', unitCovered: null, lang: 'en', planOnly: false, widgets: null };
+  const o = { app: null, platforms: 'ios,android', out: null, appId: null, keep: false, iosRunner: 'macos-26', flows: null, dark: null, changed: false, full: false, iosOn: null, ios: 'background', iosWhen: 'always', unitCovered: null, lang: 'en', planOnly: false, widgets: null, perf: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--app') o.app = argv[++i];
@@ -71,6 +77,7 @@ function parseArgs(argv) {
     else if (a === '--lang') o.lang = argv[++i];
     else if (a === '--plan-only') o.planOnly = true;
     else if (a === '--widgets') o.widgets = argv[++i];
+    else if (a === '--perf') o.perf = true;
     else throw new Error('unknown option ' + a);
   }
   if (!o.app) throw new Error('--app <expo project dir> is required');
@@ -81,6 +88,7 @@ function parseArgs(argv) {
   if (!/^(risk|always)$/.test(o.iosWhen)) throw new Error('--ios-when must be risk or always');
   if (!/^(vi|en)$/.test(o.lang)) throw new Error('--lang must be vi or en');
   if (o.changed && o.flows) throw new Error('--changed and --flows exclude each other');
+  if (o.perf && !o.platforms.includes('android')) throw new Error('--perf measures the Android emulator: add android to --platforms');
   if (o.widgets != null && !/^(all|[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*)$/.test(o.widgets)) throw new Error('--widgets takes all or widget names, comma-separated');
   return o;
 }
@@ -433,7 +441,7 @@ try {
   if (ghPlatforms.length) {
     dispatched = true;
     gh(['workflow', 'run', WORKFLOW, '-R', REPO, '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
-      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : [])]);
+      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : []), ...(opts.perf ? ['-f', 'perf=1'] : [])]);
     for (let t = 0; !runId && t < 24; t++) { await sleep(3000); runId = findRun(); }
     if (!runId) throw new Error('run not found');
     log('run ' + rid + ': https://github.com/' + REPO + '/actions/runs/' + runId);

@@ -42,6 +42,10 @@ on:
         description: 'Widget plan for shards with pass "widgets" (JSON, bin/app-qa-widgets.mjs); empty = none'
         default: ''
         type: string
+      perf:
+        description: '1 = Android frame-time capture (dumpsys gfxinfo, runner/perf-gfx.mjs); empty = off'
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -280,6 +284,7 @@ jobs:
     env:
       FLOW: ${{ matrix.flow }}
       PASS: ${{ matrix.pass }}
+      PERF: ${{ inputs.perf }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

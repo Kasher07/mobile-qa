@@ -42,7 +42,26 @@ if [ "$PASS" = widgets ]; then
   adb logcat -d -t 2000 '*:E' | grep -iE "ReactNative|AndroidRuntime|FATAL|$APP_ID|widget" | tail -200 > "$OUT/logcat-errors.txt" || true
   verdict $status
 fi
+# PERF=1 (app-qa --perf): frame times from `dumpsys gfxinfo`. The emulator action sets the three animation scales to 0, which
+# Reanimated reads as "reduce motion" (NativeProxy.getIsReducedMotion: transition scale 0): the app's own loops would not run at
+# all. A real phone has 1.0, so the perf run sets 1.0 before the app starts. Flows ask for per-screen numbers over HTTP
+# (runner/perf-gfx.mjs serve); the whole flow is captured too (label "flow").
+if [ "${PERF:-}" = 1 ]; then
+  PERF_DIR="$OUT/perf"; mkdir -p "$PERF_DIR"
+  for sc in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global "$sc" 1.0; done
+  { echo "perf: gfxinfo capture on"; for sc in window_animation_scale transition_animation_scale animator_duration_scale; do echo "perf: $sc=$(adb shell settings get global $sc | tr -d '\r')"; done
+    echo "perf: sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r') model=$(adb shell getprop ro.product.model | tr -d '\r')"; } >> "$OUT/checks.txt"
+  export PERF_OUT="$PERF_DIR" PERF_PKG="$APP_ID"
+  node runner/perf-gfx.mjs serve > "$PERF_DIR/server.log" 2>&1 &
+  PERF_PID=$!
+  node runner/perf-gfx.mjs reset > /dev/null 2>&1 || true
+fi
 ( cd "$OUT" && maestro test --format junit --output "$OUT/junit.xml" --test-output-dir "$OUT/maestro" "$FILE" ) > "$OUT/maestro.log" 2>&1 || status=1
 grep -E "^\[(Passed|Failed)\]" "$OUT/maestro.log" | sed -E 's/ \(.*//' || true # details stay in the sealed artifact
+if [ "${PERF:-}" = 1 ]; then
+  kill "$PERF_PID" > /dev/null 2>&1 || true
+  node runner/perf-gfx.mjs dump flow > /dev/null 2>&1 || true
+  node runner/perf-gfx.mjs report || true
+fi
 adb logcat -d -t 2000 '*:E' | grep -iE "ReactNative|AndroidRuntime|FATAL|$APP_ID" | tail -200 > "$OUT/logcat-errors.txt" || true
 verdict $status
