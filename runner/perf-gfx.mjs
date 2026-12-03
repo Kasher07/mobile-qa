@@ -6,6 +6,7 @@
 //           /reset zeroes the app's frame stats, /dump saves the raw gfxinfo (<label>.txt) and appends the parsed numbers.
 //   reset | dump <label>   the same two actions from the shell (the whole flow: reset before it, dump after it)
 //   report  writes perf.md (one table) from perf.json
+//           /animation?scale=0|1 sets the transition animation scale (0 = reduce motion, the app's loops stop after a relaunch).
 // Env: PERF_OUT (folder for the files), PERF_PKG (the app's package), PERF_PORT (default 18765), ADB (default adb).
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -53,6 +54,7 @@ export function perfLines(rows) {
 const SAFE_LABEL = /^[A-Za-z0-9._-]{1,60}$/;
 // ADB_CMD (a JSON array, e.g. ["node","fake-adb.mjs"]) replaces the adb command line: for tests off the emulator.
 const adbCmd = () => (process.env.ADB_CMD ? JSON.parse(process.env.ADB_CMD) : [process.env.ADB || 'adb']);
+const adbShell = (...args) => { const [bin, ...pre] = adbCmd(); return execFileSync(bin, [...pre, 'shell', ...args], { encoding: 'utf8', timeout: 30000 }); };
 const gfx = (pkg, ...args) => { const [bin, ...pre] = adbCmd(); return execFileSync(bin, [...pre, 'shell', 'dumpsys', 'gfxinfo', pkg, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 16 << 20 }); };
 
 const readRows = (jsonFile) => (fs.existsSync(jsonFile) ? JSON.parse(fs.readFileSync(jsonFile, 'utf8')) : []);
@@ -77,6 +79,13 @@ function serve({ outDir, pkg, port }) {
     const u = new URL(req.url, 'http://127.0.0.1');
     const label = u.searchParams.get('label') || '';
     const reply = (code, body) => { res.writeHead(code, { 'content-type': 'text/plain' }); res.end(body + '\n'); };
+    // /animation?scale=0|1: the system's transition animation scale. 0 is what Reanimated reads as "reduce motion" (the app's loops stop):
+    // a flow that wants the same build with its loops off sets it, then relaunches the app (the setting is read when the app starts).
+    if (u.pathname === '/animation') {
+      const scale = u.searchParams.get('scale');
+      if (scale !== '0' && scale !== '1') return reply(400, 'scale is 0 or 1');
+      try { adbShell('settings', 'put', 'global', 'transition_animation_scale', scale + '.0'); return reply(200, 'transition_animation_scale=' + scale); } catch (e) { return reply(500, 'adb failed: ' + String(e.message).slice(0, 200)); }
+    }
     if (!SAFE_LABEL.test(label)) return reply(400, 'bad label');
     try {
       if (u.pathname === '/reset') { gfx(pkg, 'reset'); return reply(200, 'reset ' + label); }

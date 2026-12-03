@@ -106,6 +106,8 @@ test('perf-gfx serve: /reset and /dump over HTTP read adb, save the raw text and
     const dump = await (await fetch('http://127.0.0.1:' + port + '/dump?label=hom-nay')).text();
     assert.match(dump, /^perf hom-nay: 612 frames/);
     assert.equal((await fetch('http://127.0.0.1:' + port + '/dump?label=..%2Fx')).status, 400);
+    assert.equal((await fetch('http://127.0.0.1:' + port + '/animation?scale=0')).status, 200);
+    assert.equal((await fetch('http://127.0.0.1:' + port + '/animation?scale=7')).status, 400);
     const rows = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'perf.json'), 'utf8'));
     assert.equal(rows.length, 1);
     assert.equal(rows[0].p99, 81);
