@@ -268,3 +268,35 @@ export function lockHolder(releases, nowMs = Date.now()) {
   live.sort((a, b) => releaseTime(a) - releaseTime(b) || String(a.tagName).localeCompare(String(b.tagName)));
   return live[0]?.tagName ?? null;
 }
+
+/** Title suffix of a release whose call has no GitHub run (iOS on Codemagic only): it is held without a run, so no orphan. */
+export const NO_RUN_SUFFIX = ' no-gh-run';
+
+/**
+ * Releases that hold the lock for a call that is gone: an app-qa release (not handed to the background iOS process, not
+ * titled with NO_RUN_SUFFIX) older than graceMin (enough for its run to be dispatched; the run's displayTitle is the aq id =
+ * the tag without 'app-qa-', run-name: request_id) whose run is neither queued/in_progress nor completed within the last
+ * doneMin minutes (the call is still downloading results / cleaning up). 2026-12-03: aq-20261203145410-41fa had no run
+ * (404) and blocked 33 queued calls for 3 h. Releases past 180 min are the existing leftover sweep's, not this one's.
+ * runs = the newest runs of the workflow (gh run list -L runsLimit); when that list is full and its oldest run is younger
+ * than the release, the release's run may have scrolled out of it: not decidable, kept. Pure; returns the tags to delete.
+ */
+export function orphanedLocks(releases, runs, nowMs = Date.now(), { graceMin = 15, doneMin = 5, runsLimit = 50 } = {}) {
+  const list = runs || [];
+  const oldestRun = list.length ? Math.min(...list.map((r) => Date.parse(r.createdAt))) : Infinity;
+  const out = [];
+  for (const x of releases || []) {
+    const tag = String(x?.tagName || '');
+    if (!tag.startsWith('app-qa-') || /ios-background$/.test(x?.name || '') || String(x?.name || '').endsWith(NO_RUN_SUFFIX)) continue;
+    const at = releaseTime(x);
+    const ageMin = (nowMs - at) / 60000;
+    if (!(ageMin > graceMin) || ageMin > 180) continue;
+    const run = list.find((r) => r.displayTitle === tag.slice('app-qa-'.length));
+    if (run) {
+      if (run.status !== 'completed') continue;
+      if ((nowMs - Date.parse(run.updatedAt)) / 60000 <= doneMin) continue;
+    } else if (list.length >= runsLimit && oldestRun > at) continue;
+    out.push(tag);
+  }
+  return out;
+}

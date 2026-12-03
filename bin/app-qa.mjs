@@ -43,7 +43,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
+import { clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
@@ -229,6 +229,11 @@ const ageMin = (t) => (Date.now() - Date.parse(t)) / 60000;
 // (2026-11-27 08:07 and 09:02 in PTH). 25 minutes: the PTH deep step stops the whole call at 75, and a full run behind
 // the wait needs up to 50. APP_QA_LOCK_WAIT_MIN overrides (0 = do not wait).
 const LOCK_WAIT_MS = Math.max(0, Number(process.env.APP_QA_LOCK_WAIT_MIN ?? 25)) * 60000;
+// Orphan candidates (tag -> first time seen): a release whose run is gone is deleted only when two polls 30 s apart agree.
+// A call that is cleaning up has deleted its run a moment before it replaces APP_QA_KEY and deletes the release; deleting
+// the release in that gap would let the next call's key be overwritten (2026-11-27).
+const ORPHAN_CONFIRM_MS = 30000;
+const orphanSeen = new Map();
 async function sweepAndLock(waitUntil = Date.now() + LOCK_WAIT_MS) {
   for (let attempt = 0; ; attempt++) {
     const runs = JSON.parse(gh(['run', 'list', '-R', REPO, '-w', WORKFLOW, '-L', '50', '--json', 'databaseId,displayTitle,status,createdAt,updatedAt']));
@@ -240,7 +245,16 @@ async function sweepAndLock(waitUntil = Date.now() + LOCK_WAIT_MS) {
     // A release handed to a background iOS process (title ends in 'ios-background') needs no lock: iOS has its own key
     // copy on Codemagic and the process deletes it; only GitHub runs share APP_QA_KEY.
     const relAge = (x) => (Date.now() - releaseTime(x)) / 60000; // publishedAt: createdAt is the commit's date
-    const rels = JSON.parse(gh(['release', 'list', '-R', REPO, '-L', '100', '--json', 'tagName,createdAt,publishedAt,name'])).filter((x) => x.tagName.startsWith('app-qa-') && !(/ios-background$/.test(x.name || '') && relAge(x) <= 180));
+    const allRels = JSON.parse(gh(['release', 'list', '-R', REPO, '-L', '100', '--json', 'tagName,createdAt,publishedAt,name']));
+    const orphans = new Set(orphanedLocks(allRels, runs, Date.now(), { runsLimit: 50 }));
+    for (const t of [...orphanSeen.keys()]) if (!orphans.has(t)) orphanSeen.delete(t);
+    const removed = new Set();
+    for (const t of orphans) {
+      if (!orphanSeen.has(t)) { orphanSeen.set(t, Date.now()); continue; }
+      if (Date.now() - orphanSeen.get(t) < ORPHAN_CONFIRM_MS) continue;
+      try { gh(['release', 'delete', t, '-R', REPO, '--cleanup-tag', '-y']); log('deleted orphaned lock ' + t + ' (its run is gone)'); orphanSeen.delete(t); removed.add(t); } catch { /* gone */ }
+    }
+    const rels = allRels.filter((x) => !removed.has(x.tagName) && x.tagName.startsWith('app-qa-') && !(/ios-background$/.test(x.name || '') && relAge(x) <= 180));
     for (const r of rels.filter((x) => relAge(x) > 180)) { try { gh(['release', 'delete', r.tagName, '-R', REPO, '--cleanup-tag', '-y']); log('deleted leftover release ' + r.tagName); } catch { /* gone */ } }
     const held = [...active, ...rels.filter((x) => relAge(x) <= 180).map((x) => x.tagName)];
     if (!held.length) return;
@@ -412,6 +426,8 @@ try {
     const lane = await chooseIosLane({ configs: cmConfigs, force, log, rid });
     log('ios lane: ' + (lane.conf ? 'Codemagic ' + lane.conf.label : 'GitHub macOS') + ' - ' + lane.why);
     useLane(lane.conf);
+    // No GitHub run will exist for this call: its release must not read as an orphan while Codemagic builds.
+    if (!ghPlatforms.length) { try { gh(['release', 'edit', tag, '-R', REPO, '--title', tag + NO_RUN_SUFFIX]); } catch (e) { log('could not mark the release as run-less: ' + String(e.stderr || e.message).slice(0, 120)); } }
     if (lane.conf) cm = codemagic(lane.conf, log);
   }
   setKey(key.toString('hex'));
