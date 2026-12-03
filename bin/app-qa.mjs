@@ -46,7 +46,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { callDeadline, cancelledFromOutside, clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
+import { downloadBackoffS, transientDownloadError, callDeadline, cancelledFromOutside, clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
@@ -420,7 +420,19 @@ async function waitGithub() {
         }
         try { fs.writeFileSync(path.join(outDir, 'failed.log'), gh(['run', 'view', String(runId), '-R', REPO, '--log-failed'])); } catch { /* none */ }
       }
-      gh(['run', 'download', String(runId), '-R', REPO, '-D', outDir]);
+      // Each artifact by name, retried while GitHub throttles the download (a finished run is worth waiting ~17 min for, never deleted unread).
+      const names = JSON.parse(gh(['api', 'repos/' + REPO + '/actions/runs/' + runId + '/artifacts?per_page=100', '--jq', '[.artifacts[].name]']));
+      for (const name of names) {
+        for (let attempt = 0; ; attempt++) {
+          try { gh(['run', 'download', String(runId), '-R', REPO, '-n', name, '-D', path.join(outDir, name)]); break; } catch (e) {
+            const msg = String(e?.stderr || e?.message || e);
+            if (attempt >= 6 || !transientDownloadError(msg)) throw e;
+            fs.rmSync(path.join(outDir, name), { recursive: true, force: true });
+            log('download of ' + name + ' failed (' + msg.split('\n').find((l) => /error|HTTP/i.test(l))?.slice(0, 120) + '); retry ' + (attempt + 1) + '/6 in ' + downloadBackoffS(attempt + 1) + ' s');
+            await sleep(downloadBackoffS(attempt + 1) * 1000);
+          }
+        }
+      }
       return;
     }
     if (Date.now() > deadline) throw new Error('timed out after ' + Math.round((Date.now() - started) / 60000) + ' min' + (deadline === deadlineAt ? ' (--max-min)' : ''));

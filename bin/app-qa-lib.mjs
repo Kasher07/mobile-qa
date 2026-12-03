@@ -324,3 +324,12 @@ export function orphanedLocks(releases, runs, nowMs = Date.now(), { graceMin = 1
   }
   return out;
 }
+
+/** A download error worth waiting out (GitHub artifact storage throttling or a dropped connection), not a missing artifact.
+ *  2026-12-04: "HTTP 503: 503 Egress is over the account limit" ended an 80-minute PTH store-gate run whose 22 jobs had all finished. */
+export function transientDownloadError(message) {
+  return /\b50[0-4]\b|Egress is over|over the account limit|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|timed? ?out|unexpected EOF/i.test(String(message || ''));
+}
+
+/** Seconds to wait before retry n (1-based): 30, 60, 120, 240, 300, 300 (about 17 minutes in all). */
+export const downloadBackoffS = (n) => Math.min(300, 30 * 2 ** (n - 1));
