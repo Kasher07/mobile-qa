@@ -5,7 +5,7 @@
 //             evalScript: ${http.get('http://127.0.0.1:18765/dump?label=hom-nay')}
 //           /reset zeroes the app's frame stats, /dump saves the raw gfxinfo (<label>.txt) and appends the parsed numbers.
 //   reset | dump <label>   the same two actions from the shell (the whole flow: reset before it, dump after it)
-//   report  writes perf.md (one table) from perf.json
+//   report  writes perf.md (frame table, then the "Cold start" table when startup.json exists) from perf.json
 //           /animation?scale=0|1 sets the transition animation scale (0 = reduce motion, the app's loops stop after a relaunch).
 // Env: PERF_OUT (folder for the files), PERF_PKG (the app's package), PERF_PORT (default 18765), ADB (default adb).
 import { execFileSync } from 'node:child_process';
@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { startupLine, startupTable } from './perf-start.mjs';
 
 const num = (s) => (s == null ? null : Number(s));
 const first = (text, re) => re.exec(text)?.[1] ?? null;
@@ -115,10 +116,12 @@ function main() {
     else console.log(perfLines([dump({ outDir, pkg, label })])[0]);
   } else if (cmd === 'report') {
     const jsonFile = path.join(outDir, 'perf.json');
-    if (!fs.existsSync(jsonFile)) { console.log('perf: no capture was taken'); return; }
+    const startFile = path.join(outDir, 'startup.json');
+    const startup = fs.existsSync(startFile) ? JSON.parse(fs.readFileSync(startFile, 'utf8')) : null;
+    if (!fs.existsSync(jsonFile) && !startup) { console.log('perf: no capture was taken'); return; }
     const rows = readRows(jsonFile);
-    fs.writeFileSync(path.join(outDir, 'perf.md'), perfTable(rows));
-    console.log(perfLines(rows).join('\n'));
+    fs.writeFileSync(path.join(outDir, 'perf.md'), (rows.length ? perfTable(rows) : '') + startupTable(startup));
+    console.log([...perfLines(rows), ...(startup ? [startupLine(startup)] : [])].join('\n'));
   } else {
     throw new Error('usage: perf-gfx.mjs serve | reset | dump <label> | report');
   }

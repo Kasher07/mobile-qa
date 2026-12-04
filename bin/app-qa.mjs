@@ -15,8 +15,10 @@
 //              draw counts): the whole flow, plus every label the flow asks for with
 //              `- evalScript: ${http.get('http://127.0.0.1:18765/reset?label=x')}` ... `/dump?label=x`. It also puts the
 //              emulator's animation scales back to 1.0 (the CI emulator has 0, which Reanimated reads as "reduce motion").
-//              Results: <out>/android-<pass>-<flow>/perf/{perf.json,perf.md,gfxinfo-<label>.txt}; the summary prints them.
-//              How: runner/perf-gfx.mjs, runner/app-android.sh.
+//              It also measures COLD START before the flow: the first launch after install, then 5 cold starts (am start -W
+//              TotalTime/WaitTime, plus every "<X>PERF mark=<name> ms=<n>" line the app logs to ReactNativeJS): perf/startup.json.
+//              Results: <out>/android-<pass>-<flow>/perf/{perf.json,startup.json,perf.md,gfxinfo-<label>.txt}; the summary prints them.
+//              How: runner/perf-gfx.mjs, runner/perf-start.mjs, runner/app-android.sh.
 //   --changed  only the flows the files changed since that platform's last passing run need (.maestro/flows-map.json);
 //              nothing changed that a flow covers = no run at all
 //   --flows    these flows (light), --dark these again in dark mode with the largest text

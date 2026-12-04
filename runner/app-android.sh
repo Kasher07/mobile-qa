@@ -52,6 +52,9 @@ if [ "${PERF:-}" = 1 ]; then
   { echo "perf: gfxinfo capture on"; for sc in window_animation_scale transition_animation_scale animator_duration_scale; do echo "perf: $sc=$(adb shell settings get global $sc | tr -d '\r')"; done
     echo "perf: sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r') model=$(adb shell getprop ro.product.model | tr -d '\r')"; } >> "$OUT/checks.txt"
   export PERF_OUT="$PERF_DIR" PERF_PKG="$APP_ID"
+  # Cold start (runner/perf-start.mjs): the first launch after install, then N cold starts (PERF_STARTS, default 5). Each ends with
+  # am force-stop, and the flow launches the app itself (clearState), so nothing it needs is left over. Never fails the run.
+  node runner/perf-start.mjs >> "$OUT/checks.txt" 2>&1 || echo "perf: cold start not measured" >> "$OUT/checks.txt"
   node runner/perf-gfx.mjs serve > "$PERF_DIR/server.log" 2>&1 &
   PERF_PID=$!
   node runner/perf-gfx.mjs reset > /dev/null 2>&1 || true

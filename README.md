@@ -261,6 +261,26 @@ with `--flows` / `--changed` it runs after the flows. Steps (`runner/app-widgets
 4. The app's `.maestro/widgets/after.yaml`, if any, runs with the widgets on screen (press a widget button, open the app,
    check it), followed by one more round of screenshots.
 
+### Performance in the lab (`--perf`, Android emulator)
+
+`node bin/app-qa.mjs --app <dir> --platforms android --flows <one flow> --perf` adds measurements to the Android shard. Nothing is
+sent from a phone: this is the emulator in the lab, on the release build. Results in `<out>/android-<pass>-<flow>/perf/`
+(`perf.json`, `startup.json`, `perf.md`, `gfxinfo-<label>.txt`); the summary prints one line per label and one for the cold start.
+
+- **Frame times** (`runner/perf-gfx.mjs`): `dumpsys gfxinfo` for the whole flow, plus every label a flow asks for over HTTP
+  (`http://127.0.0.1:18765/reset?label=x` ... `/dump?label=x`). The three animation scales are put back to 1.0 (the CI emulator
+  has 0, which Reanimated reads as "reduce motion").
+- **Cold start** (`runner/perf-start.mjs`, after the APK is installed, before the Maestro flow): the launcher activity is resolved
+  with `cmd package resolve-activity --brief`; the FIRST launch after install is recorded on its own (`first`), then
+  `PERF_STARTS` (default 5) cold starts (each: `am force-stop`, `logcat -c`, `am start -W -n <activity>`, then wait for the app's
+  last mark or 12 s). From `am start -W`: `TotalTime` and `WaitTime` in ms. From logcat (tag `ReactNativeJS`): every line
+  `<ANYTHING>PERF mark=<name> ms=<integer>` (name `[a-z0-9-]+`; the first line per name counts), e.g. `PTH_PERF mark=splash-hidden ms=412`.
+  Set `PERF_LAST_MARK` to the name of the app's final mark to stop waiting as soon as it is logged; without it the wait ends 2.5 s after
+  the last new mark. `perf/startup.json` is `{ activity, first, runs, median }` (`median` = `{ totalTime, waitTime, marks, runs }`),
+  and `perf.md` gets a "Cold start" table. The app is left force-stopped; the flow's own `launchApp` (with `clearState`) starts it.
+  A failed cold-start step never fails the run: `startup.json` is then missing, which the caller must read as "could not measure".
+- Tests: `test/app-perf.test.mjs`, `test/app-perf-start.test.mjs` (parsers, medians, the launch loop with a fake adb).
+
 ### Is device QA worth running at all? (`--changed`)
 
 `--changed` compares the app files with the last passing run of each platform and looks the difference up in the app's
