@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { keyFromEnv, openCache, sealCache, setCcacheProp } from '../runner/app-cache.mjs';
+import { keyFromEnv, openCache, sealCache, setCcacheProp, setConfKeys } from '../runner/app-cache.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aqc-test-'));
 const script = path.join(import.meta.dirname, '..', 'runner', 'app-cache.mjs');
@@ -80,4 +80,27 @@ test('props: sets apple.ccacheEnabled and keeps the other Podfile properties; cr
   const g = path.join(d, 'new.json');
   setCcacheProp(g);
   assert.deepEqual(JSON.parse(fs.readFileSync(g, 'utf8')), { 'apple.ccacheEnabled': 'true' });
+});
+
+test('conf: sets keys in the ccache config, replaces an existing key, keeps the rest (React Native\'s sloppiness), rejects a bad setting', () => {
+  const f = path.join(tmp(), 'ccache.conf');
+  fs.writeFileSync(f, '# comment\r\nsloppiness = modules,time_macros\r\nfile_clone = true\r\nmax_size = 5G\r\n');
+  const t = setConfKeys(f, ['cache_dir=/Users/runner/.ccache-app', 'max_size=1500M', 'compiler_check=%compiler% --version']);
+  const lines = t.trim().split('\n');
+  assert.ok(lines.includes('sloppiness = modules,time_macros') && lines.includes('file_clone = true') && lines.includes('# comment'));
+  assert.ok(lines.includes('max_size = 1500M') && !lines.includes('max_size = 5G'));
+  assert.ok(lines.includes('cache_dir = /Users/runner/.ccache-app') && lines.includes('compiler_check = %compiler% --version'));
+  assert.equal(lines.filter((l) => l.startsWith('max_size')).length, 1);
+  assert.throws(() => setConfKeys(f, ['nokeyvalue']), /bad ccache setting/);
+  assert.throws(() => setConfKeys(f, ['Bad Key=1']), /bad ccache setting/);
+  const g = path.join(tmp(), 'new.conf');
+  setConfKeys(g, ['hash_dir=false']);
+  assert.equal(fs.readFileSync(g, 'utf8'), 'hash_dir = false\n');
+});
+
+test('the command line: conf', () => {
+  const f = path.join(tmp(), 'c.conf');
+  const r = spawnSync(process.execPath, [script, 'conf', f, 'base_dir=/x', 'hash_dir=false'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /base_dir, hash_dir/);
+  assert.equal(fs.readFileSync(f, 'utf8'), 'base_dir = /x\nhash_dir = false\n');
 });

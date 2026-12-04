@@ -5,6 +5,8 @@
 //   open  <file> <base>            unseal <file> and unpack it into <base>; a missing file, no key or a file that does not
 //                                  open (other key, damaged) is a cold start (exit 0), never a failed build
 //   props <Podfile.properties.json>  set "apple.ccacheEnabled": "true" (React Native's ccache wrappers, set after prebuild)
+//   conf  <ccache.conf> key=value...  set keys in ccache's config file (iOS: React Native's scripts/xcode/ccache.conf, because Xcode starts
+//                                  the compiler wrappers WITHOUT the job's CCACHE_* environment: a cold cache dir was seen in run 1)
 // Format: 'AQC1' | IV(12) | ciphertext | GCM tag(16): streamed, so a cache of a few hundred MB needs no big buffer.
 // Nothing is unpacked before the tag has been checked.
 import { spawn } from 'node:child_process';
@@ -70,10 +72,27 @@ export function setCcacheProp(file) {
   return j;
 }
 
+/** Sets key = value lines in a ccache config file (an existing key is replaced, others are kept). Returns the new text. */
+export function setConfKeys(file, pairs) {
+  let lines = [];
+  try { lines = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').split('\n'); } catch { /* new file */ }
+  const keys = pairs.map((p) => {
+    const i = p.indexOf('=');
+    if (i < 1 || !/^[a-z_]+$/.test(p.slice(0, i))) throw new Error('bad ccache setting: ' + p);
+    return [p.slice(0, i), p.slice(i + 1)];
+  });
+  lines = lines.filter((l) => !keys.some(([k]) => new RegExp('^\\s*' + k + '\\s*=').test(l)) && l !== '');
+  for (const [k, v] of keys) lines.push(k + ' = ' + v);
+  const text = lines.join('\n') + '\n';
+  fs.writeFileSync(file, text);
+  return text;
+}
+
 async function main(argv) {
   const [mode, ...a] = argv;
   if (mode === 'props') { setCcacheProp(a[0]); console.log('apple.ccacheEnabled set in ' + path.basename(a[0])); return 0; }
-  if (!['seal', 'open'].includes(mode)) throw new Error('usage: app-cache.mjs seal <file> <base> <rel>... | open <file> <base> | props <file>');
+  if (mode === 'conf') { setConfKeys(a[0], a.slice(1)); console.log('ccache config set in ' + path.basename(a[0]) + ': ' + a.slice(1).map((p) => p.split('=')[0]).join(', ')); return 0; }
+  if (!['seal', 'open'].includes(mode)) throw new Error('usage: app-cache.mjs seal <file> <base> <rel>... | open <file> <base> | props <file> | conf <file> key=value...');
   const key = keyFromEnv();
   if (!key) { console.log('compile cache: no APP_QA_CACHE_KEY, skipped'); return 0; }
   const t0 = Date.now();

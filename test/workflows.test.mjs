@@ -86,7 +86,11 @@ test('app-qa.yml: iOS switches the pods to ccache after prebuild and before pod 
   assert.ok(native.indexOf('expo prebuild') < native.indexOf('app-cache.mjs props') && native.indexOf('app-cache.mjs props') < native.indexOf('pod install'));
   const gradle = wf.jobs['android-app'].steps.find((s) => /gradlew/.test(s.run || '')).run;
   assert.match(gradle, /--build-cache/);
-  for (const j of ['ios-app', 'android-app']) assert.ok(wf.jobs[j].steps.some((s) => /echo "CCACHE_DIR=\$HOME\/\.ccache-app"/.test(s.run || '')), j + ': the ccache dir is in $HOME, outside the checkout');
+  assert.ok(wf.jobs['android-app'].steps.some((s) => /echo "CCACHE_DIR=\$HOME\/\.ccache-app"/.test(s.run || '')), 'android: the ccache dir is in $HOME, outside the checkout');
+  // Xcode starts the compiler wrappers without the job's environment: iOS settings go into React Native's ccache.conf.
+  const open = wf.jobs['ios-app'].steps.find((s) => /app-cache\.mjs open/.test(s.run || '')).run;
+  assert.match(open, /app-cache\.mjs conf "\$RN_CONF" "cache_dir=\$HOME\/\.ccache-app"/);
+  assert.match(open, /CCACHE_CONFIGPATH=\$RN_CONF/);
 });
 
 test('eas-store-ios.yml: its only cache is the sealed compile cache, opened and sealed with APP_QA_CACHE_KEY around the build', () => {

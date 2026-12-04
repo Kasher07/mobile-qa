@@ -68,11 +68,8 @@ jobs:
           command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache > "$RUNNER_TEMP/brew.log" 2>&1 || echo "ccache not installed: cold build"
           EAS_DIR="$(cd "$RUNNER_TEMP" && pwd -P)/eas-build"
           {
-            echo "CCACHE_DIR=$HOME/.ccache-app"
-            echo "CCACHE_BASEDIR=$EAS_DIR"
-            echo "CCACHE_MAXSIZE=1500M"
-            echo "CCACHE_NOHASHDIR=1"
-            echo "CCACHE_COMPILERCHECK=%compiler% --version"
+            echo "CCACHE_APP_DIR=$HOME/.ccache-app"
+            echo "CCACHE_APP_BASE=$EAS_DIR"
             echo "USE_CCACHE=1"
             echo "CCACHE_APP_CACHE_JS=$GITHUB_WORKSPACE/runner/app-cache.mjs"
           } >> "$GITHUB_ENV"

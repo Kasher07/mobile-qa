@@ -122,15 +122,13 @@ jobs:
           APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
         run: |
           command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache > "$RUNNER_TEMP/brew.log" 2>&1 || echo "ccache not installed: cold build"
-          {
-            echo "CCACHE_DIR=$HOME/.ccache-app"
-            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
-            echo "CCACHE_MAXSIZE=1500M"
-            echo "CCACHE_NOHASHDIR=1"
-            echo "CCACHE_COMPILERCHECK=%compiler% --version"
-            echo "USE_CCACHE=1"
-          } >> "$GITHUB_ENV"
+          echo "USE_CCACHE=1" >> "$GITHUB_ENV"
           node runner/app-cache.mjs open sealed-cache/ccache-ios.enc "$HOME"
+          # Xcode starts React Native's compiler wrappers without this job's CCACHE_* environment (run 1: 999 wrapper calls, an empty
+          # CCACHE_DIR), so the settings go into the config file the wrappers load (scripts/xcode/ccache.conf of the runner's copy).
+          RN_CONF="$PWD/app/node_modules/react-native/scripts/xcode/ccache.conf"
+          node runner/app-cache.mjs conf "$RN_CONF" "cache_dir=$HOME/.ccache-app" max_size=1500M "base_dir=$GITHUB_WORKSPACE" hash_dir=false "compiler_check=%compiler% --version"
+          echo "CCACHE_CONFIGPATH=$RN_CONF" >> "$GITHUB_ENV"
           ccache -z > /dev/null 2>&1 || true
       - name: Native project (expo prebuild + pods)
         if: ${{ !contains(inputs.reuse, 'ios') }}
