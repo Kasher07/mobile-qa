@@ -51,6 +51,35 @@ jobs:
       - name: Install dependencies
         working-directory: app
         run: npm ci --no-audit --no-fund --loglevel=error > "$RUNNER_TEMP/npm.log" 2>&1 || { echo "npm ci failed"; exit 1; }
+      # Compile cache of the C/C++ pods, as in app-qa.yml: only SEALED (runner/app-cache.mjs, APP_QA_CACHE_KEY, the long-lived key
+      # bin/store-ios.mjs also hands to the run), saved only after a green build. "eas build --local" runs prebuild and pod install
+      # itself, so a "pod" wrapper (runner/pod-ccache.sh) switches the pods to ccache right before pod install.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: sealed-cache/ccache-store.enc
+          key: ccache-store-${{ hashFiles('app/package-lock.json') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-store-${{ hashFiles('app/package-lock.json') }}-
+            ccache-store-
+      - name: Compile cache (install ccache, open the sealed cache, pod wrapper)
+        env:
+          APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
+        run: |
+          command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache > "$RUNNER_TEMP/brew.log" 2>&1 || echo "ccache not installed: cold build"
+          EAS_DIR="$(cd "$RUNNER_TEMP" && pwd -P)/eas-build"
+          {
+            echo "CCACHE_DIR=$HOME/.ccache-app"
+            echo "CCACHE_BASEDIR=$EAS_DIR"
+            echo "CCACHE_MAXSIZE=1500M"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_COMPILERCHECK=%compiler% --version"
+            echo "USE_CCACHE=1"
+            echo "CCACHE_APP_CACHE_JS=$GITHUB_WORKSPACE/runner/app-cache.mjs"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/shim" && cp runner/pod-ccache.sh "$RUNNER_TEMP/shim/pod" && chmod +x "$RUNNER_TEMP/shim/pod"
+          echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
+          node runner/app-cache.mjs open sealed-cache/ccache-store.enc "$HOME"
+          ccache -z > /dev/null 2>&1 || true
       - name: Build the signed .ipa (eas build --local)
         working-directory: app
         env:
@@ -67,7 +96,14 @@ jobs:
           set +e
           export EAS_LOCAL_BUILD_WORKINGDIR="$(cd "$RUNNER_TEMP" && pwd -P)/eas-build"
           npx --yes eas-cli@latest build --local --platform ios --profile "$PROFILE" --non-interactive --output "$RUNNER_TEMP/app.ipa" > "$RUNNER_TEMP/build.log" 2>&1
-          rc=$?; grep -E "Build successful|ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | tail -2; exit $rc
+          rc=$?; grep -E "Build successful|ARCHIVE (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | tail -2
+          ccache -s > "$RUNNER_TEMP/ccache.log" 2>&1 || true
+          grep -iE "hit|miss|cache size" "$RUNNER_TEMP/ccache.log" | head -6 || true
+          exit $rc
+      - name: Seal the compile cache for the next run
+        env:
+          APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
+        run: node runner/app-cache.mjs seal sealed-cache/ccache-store.enc "$HOME" .ccache-app
       - name: Submit to App Store Connect (eas submit)
         working-directory: app
         env:

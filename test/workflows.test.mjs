@@ -88,3 +88,17 @@ test('app-qa.yml: iOS switches the pods to ccache after prebuild and before pod 
   assert.match(gradle, /--build-cache/);
   for (const j of ['ios-app', 'android-app']) assert.ok(wf.jobs[j].steps.some((s) => /echo "CCACHE_DIR=\$HOME\/\.ccache-app"/.test(s.run || '')), j + ': the ccache dir is in $HOME, outside the checkout');
 });
+
+test('eas-store-ios.yml: its only cache is the sealed compile cache, opened and sealed with APP_QA_CACHE_KEY around the build', () => {
+  const wf = parse(fs.readFileSync(new URL('../.github/workflows/eas-store-ios.yml', import.meta.url), 'utf8'));
+  const steps = wf.jobs.build.steps;
+  const caches = steps.filter((s) => /^actions\/cache@/.test(s.uses || ''));
+  assert.equal(caches.length, 1);
+  assert.match(String(caches[0].with.path), SEALED_CACHE);
+  const at = (re) => steps.findIndex((s) => re.test(s.run || ''));
+  const open = at(/app-cache\.mjs open sealed-cache\//); const build = at(/eas-cli@latest build/); const seal = at(/app-cache\.mjs seal sealed-cache\//); const submit = at(/eas-cli@latest submit/);
+  assert.ok(open >= 0 && open < build && build < seal && seal < submit);
+  for (const i of [open, seal]) { assert.match(steps[i].env.APP_QA_CACHE_KEY, /secrets\.APP_QA_CACHE_KEY/); assert.ok(!steps[i].env.APP_QA_KEY); }
+  assert.ok(!/always\(\)|failure\(\)/.test(String(steps[seal].if || '')));
+  assert.match(steps[open].run, /runner\/pod-ccache\.sh/);
+});

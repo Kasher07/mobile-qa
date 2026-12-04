@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { codemagic, codemagicConfigs, makeLog, seal, sleep, tarBin } from './app-qa-lib.mjs';
+import { cacheKeyHex, codemagic, codemagicConfigs, makeLog, seal, sleep, tarBin } from './app-qa-lib.mjs';
 
 const REPO = process.env.MOBILE_QA_REPO || 'Kasher07/mobile-qa';
 const ACCOUNT = process.env.MOBILE_QA_ACCOUNT || 'Kasher07';
@@ -82,6 +82,8 @@ async function main() {
     if (lane === 'github') {
       gh(['secret', 'set', 'STORE_KEY', '-R', REPO], key.toString('hex')); secrets.push('STORE_KEY');
       gh(['secret', 'set', 'EXPO_TOKEN', '-R', REPO], expo); secrets.push('EXPO_TOKEN');
+      // The long-lived key of the sealed compile cache (same value every call, shared with app-qa, so it is not deleted afterwards).
+      try { gh(['secret', 'set', 'APP_QA_CACHE_KEY', '-R', REPO], cacheKeyHex()); } catch { log('WARNING: could not set APP_QA_CACHE_KEY: the store build runs without the compile cache'); }
       gh(['workflow', 'run', 'eas-store-ios.yml', '-R', REPO, '-f', 'asset_tag=' + tag, '-f', 'xcode=' + o.xcode, '-f', 'profile=' + o.profile]);
       let id = null;
       for (let i = 0; i < 24 && !id; i++) {

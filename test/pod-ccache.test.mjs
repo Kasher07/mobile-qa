@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+const root = path.join(import.meta.dirname, '..');
+const shim = path.join(root, 'runner', 'pod-ccache.sh');
+const cache = path.join(root, 'runner', 'app-cache.mjs');
+const posix = (p) => p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => '/' + d.toLowerCase());
+
+// A fake "real pod" records its arguments and the Podfile.properties.json it sees; the shim is first in PATH.
+function run(args, { props = true, withJs = true } = {}) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pod-shim-'));
+  const shimDir = path.join(d, 'shim'); const realDir = path.join(d, 'real'); const ios = path.join(d, 'ios');
+  for (const x of [shimDir, realDir, ios]) fs.mkdirSync(x);
+  fs.copyFileSync(shim, path.join(shimDir, 'pod'));
+  fs.writeFileSync(path.join(realDir, 'pod'), '#!/bin/bash\necho "REAL $*" >> "' + posix(path.join(d, 'calls.txt')) + '"\n[ -f Podfile.properties.json ] && cat Podfile.properties.json >> "' + posix(path.join(d, 'calls.txt')) + '"\nexit 0\n');
+  if (props) fs.writeFileSync(path.join(ios, 'Podfile.properties.json'), '{"expo.jsEngine":"hermes"}');
+  const sep = ':';
+  const r = spawnSync('bash', ['-c', 'chmod +x "$S/pod" "$R/pod"; cd "$I" && PATH="$S:$R:$PATH" pod ' + args], {
+    encoding: 'utf8', env: { ...process.env, S: posix(shimDir), R: posix(realDir), I: posix(ios), ...(withJs ? { CCACHE_APP_CACHE_JS: posix(cache) } : {}) },
+  });
+  const calls = fs.existsSync(path.join(d, 'calls.txt')) ? fs.readFileSync(path.join(d, 'calls.txt'), 'utf8') : '';
+  return { status: r.status, calls, stderr: r.stderr, sep };
+}
+
+test('pod shim is valid bash', () => {
+  assert.equal(spawnSync('bash', ['-n', shim], { encoding: 'utf8' }).status, 0);
+});
+
+test('pod install: ccache is switched on in Podfile.properties.json, then the real pod runs with the same arguments', () => {
+  const r = run('install --repo-update');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.calls, /REAL install --repo-update/);
+  assert.match(r.calls, /"apple.ccacheEnabled": "true"/);
+  assert.match(r.calls, /"expo.jsEngine": "hermes"/);
+});
+
+test('other pod commands, a missing properties file or a missing script path pass straight through', () => {
+  assert.doesNotMatch(run('repo update').calls, /ccacheEnabled/);
+  const none = run('install', { props: false });
+  assert.equal(none.status, 0); assert.match(none.calls, /REAL install/); assert.doesNotMatch(none.calls, /ccacheEnabled/);
+  const nojs = run('install', { withJs: false });
+  assert.match(nojs.calls, /REAL install/); assert.doesNotMatch(nojs.calls, /ccacheEnabled/);
+});
