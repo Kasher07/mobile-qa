@@ -115,3 +115,10 @@ test('wrap: both React Native wrappers call ccache by its path (Xcode does not p
   const r = spawnSync('bash', ['-n', path.join(d, 'ccache-clang.sh')], { encoding: 'utf8' });
   assert.equal(r.status, 0);
 });
+
+test('sealCache reports progress while tar output flows (the seal step logs it, so a stuck step shows where it stood)', async () => {
+  const d = tmp(); fs.writeFileSync(path.join(d, 'big.bin'), randomBytes(3 << 20));
+  const seen = [];
+  await sealCache(randomBytes(32), path.join(d, 'c.enc'), d, ['big.bin'], (n) => seen.push(n));
+  assert.ok(seen.length >= 1 && seen.every((n, i) => i === 0 || n > seen[i - 1]) && seen.at(-1) > 3 << 20);
+});

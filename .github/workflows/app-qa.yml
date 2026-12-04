@@ -158,7 +158,7 @@ jobs:
         if: ${{ !contains(inputs.reuse, 'ios') }}
         env:
           APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
-        run: node runner/app-cache.mjs seal sealed-cache/ccache-ios.enc "$HOME" .ccache-app
+        run: node runner/app-cache.mjs seal sealed-cache/ccache-ios.enc "$HOME" .ccache-app || echo "compile cache not saved, the next run starts cold"
       - name: Seal the app for the flow jobs
         env:
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
@@ -358,7 +358,9 @@ jobs:
         if: ${{ !contains(inputs.reuse, 'android') }}
         env:
           APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
-        run: node runner/app-cache.mjs seal sealed-cache/build-android.enc "$HOME" .ccache-app .gradle/caches/build-cache-1
+        run: |
+          free -m | sed -n 2p; df -h / | tail -1; du -sh "$HOME/.ccache-app" "$HOME/.gradle/caches/build-cache-1" 2>/dev/null
+          node runner/app-cache.mjs seal sealed-cache/build-android.enc "$HOME" .ccache-app .gradle/caches/build-cache-1 || echo "compile cache not saved, the next run starts cold"
       - name: Seal the app for the flow jobs
         env:
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}

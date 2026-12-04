@@ -22,14 +22,15 @@ const MAGIC = Buffer.from('AQC1');
 const KEY_RE = /^[0-9a-f]{64}$/;
 export const keyFromEnv = (env = process.env) => (KEY_RE.test(env.APP_QA_CACHE_KEY || '') ? Buffer.from(env.APP_QA_CACHE_KEY, 'hex') : null);
 
-const tarProc = (args, cwd, stdio) => {
+// okCodes: GNU tar exits 1 for "file changed as we read it" (a build process still writing): the archive is complete enough for a cache.
+const tarProc = (args, cwd, stdio, okCodes = [0]) => {
   const p = spawn('tar', args, { cwd, stdio });
-  const done = new Promise((ok, fail) => { p.on('error', fail); p.on('close', (c) => (c === 0 ? ok() : fail(new Error('tar ' + args[0] + ' exit ' + c)))); });
+  const done = new Promise((ok, fail) => { p.on('error', fail); p.on('close', (c) => (okCodes.includes(c) ? ok() : fail(new Error('tar ' + args[0] + ' exit ' + c)))); });
   return { p, done };
 };
 
 /** Seals the existing paths <base>/<rel> into file. Returns the sealed size in bytes (0 when none of the paths exist). */
-export async function sealCache(key, file, base, rels) {
+export async function sealCache(key, file, base, rels, progress = null) {
   const present = rels.filter((r) => fs.existsSync(path.join(base, r)));
   if (!present.length) return 0;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -37,7 +38,8 @@ export async function sealCache(key, file, base, rels) {
   const c = createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   const out = fs.createWriteStream(file);
   out.write(Buffer.concat([MAGIC, iv]));
-  const t = tarProc(['-czf', '-', ...present], base, ['ignore', 'pipe', 'inherit']);
+  const t = tarProc(['-czf', '-', ...present], base, ['ignore', 'pipe', 'inherit'], [0, 1]);
+  if (progress) { let n = 0; t.p.stdout.on('data', (b) => { n += b.length; progress(n); }); }
   await Promise.all([pipeline(t.p.stdout, c, out, { end: false }), t.done]);
   await new Promise((ok, fail) => out.end(c.getAuthTag(), (e) => (e ? fail(e) : ok())));
   return fs.statSync(file).size;
@@ -116,8 +118,13 @@ async function main(argv) {
   const key = keyFromEnv();
   if (!key) { console.log('compile cache: no APP_QA_CACHE_KEY, skipped'); return 0; }
   const t0 = Date.now();
+  // A cache is only a speed-up: whatever goes wrong (a hang seen in run 3 of the measurements, 20 minutes in the seal step), the
+  // step ends after APP_CACHE_TIMEOUT_S (default 600) and the build result stands; progress lines show where it stood.
+  const limit = Number(process.env.APP_CACHE_TIMEOUT_S) || 600;
+  setTimeout(() => { console.error('compile cache ' + mode + ' timed out after ' + limit + ' s'); process.exit(3); }, limit * 1000).unref();
   if (mode === 'seal') {
-    const n = await sealCache(key, a[0], a[1], a.slice(2));
+    let last = 0;
+    const n = await sealCache(key, a[0], a[1], a.slice(2), (bytes) => { if (Date.now() - last > 15000) { last = Date.now(); console.log('  sealing: ' + Math.round(bytes / 1048576) + ' MB packed after ' + Math.round((Date.now() - t0) / 1000) + ' s'); } });
     console.log('compile cache sealed: ' + n + ' bytes in ' + Math.round((Date.now() - t0) / 1000) + ' s');
   } else {
     const r = await openCache(key, a[0], a[1]);
