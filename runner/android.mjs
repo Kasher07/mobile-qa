@@ -42,10 +42,12 @@ async function focusedWindow() {
   const out = await sh('dumpsys window | grep -m1 mCurrentFocus').catch(() => '');
   return out.replace(/.*mCurrentFocus=/, '').trim();
 }
+// mCurrentFocus=null means no window has focus for a moment (Chrome between frames on a slow emulator): nothing covers the
+// page, so it is never reported as an overlay (RocketInvest deep phones 2026-12-01 went red on "covered the page: null").
 async function ensureChromeOnTop(cur) {
   for (let t = 0; t < 3; t++) {
     const w = await focusedWindow();
-    if (!w || /com\.android\.chrome/.test(w)) return;
+    if (!w || w === 'null' || /com\.android\.chrome/.test(w)) return;
     console.log('window over Chrome: ' + w.slice(0, 120));
     await sh('am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS').catch(() => {});
     await page.waitForTimeout(800);
