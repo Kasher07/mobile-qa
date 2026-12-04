@@ -126,7 +126,10 @@ jobs:
           node runner/app-cache.mjs open sealed-cache/ccache-ios.enc "$HOME"
           # Xcode starts React Native's compiler wrappers without this job's CCACHE_* environment (run 1: 999 wrapper calls, an empty
           # CCACHE_DIR), so the settings go into the config file the wrappers load (scripts/xcode/ccache.conf of the runner's copy).
-          RN_CONF="$PWD/app/node_modules/react-native/scripts/xcode/ccache.conf"
+          RN_XCODE="$PWD/app/node_modules/react-native/scripts/xcode"
+          RN_CONF="$RN_XCODE/ccache.conf"
+          # ... and not CCACHE_BINARY either: the wrappers ran `exec clang` and nothing went through ccache (run 2).
+          node runner/app-cache.mjs wrap "$RN_XCODE" "$(command -v ccache)" || echo "ccache wrappers not patched: cold build"
           node runner/app-cache.mjs conf "$RN_CONF" "cache_dir=$HOME/.ccache-app" max_size=1500M "base_dir=$GITHUB_WORKSPACE" hash_dir=false "compiler_check=%compiler% --version"
           echo "CCACHE_CONFIGPATH=$RN_CONF" >> "$GITHUB_ENV"
           ccache -z > /dev/null 2>&1 || true
@@ -337,7 +340,13 @@ jobs:
         if: ${{ !contains(inputs.reuse, 'android') }}
         working-directory: app/android
         run: |
-          ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --build-cache --profile > "$RUNNER_TEMP/gradle.log" 2>&1
+          # Measured (run 2, warm Gradle cache): R8 328 s and the C++ of the modules (reanimated 165 s, expo-sqlite 135 s) were most of
+          # the wall time. CMake's own launcher variable sends every module's C++ through ccache (React Native's cmake adds ccache
+          # for the app module only; ccache accepts "ccache ccache clang" where both apply). The app's gradle.properties gives the
+          # Gradle JVM only 2 GB on a 16 GB runner: more heap for R8 and Kotlin. Lint of a release APK that is never shipped is skipped.
+          export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --build-cache --profile \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g" -Pkotlin.daemon.jvm.options=-Xmx3g -x lintVitalRelease > "$RUNNER_TEMP/gradle.log" 2>&1
           rc=$?; grep -E "BUILD (SUCCESSFUL|FAILED)" "$RUNNER_TEMP/gradle.log" | tail -1
           # Cache statistics go to the sealed build log; the public log gets only the counts.
           cp build/reports/profile/*.html "$RUNNER_TEMP/gradle-profile.html" 2>/dev/null || true

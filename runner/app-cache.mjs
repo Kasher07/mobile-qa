@@ -5,6 +5,7 @@
 //   open  <file> <base>            unseal <file> and unpack it into <base>; a missing file, no key or a file that does not
 //                                  open (other key, damaged) is a cold start (exit 0), never a failed build
 //   props <Podfile.properties.json>  set "apple.ccacheEnabled": "true" (React Native's ccache wrappers, set after prebuild)
+//   wrap  <react-native/scripts/xcode> <ccache path>  make React Native's compiler wrappers call ccache by its path
 //   conf  <ccache.conf> key=value...  set keys in ccache's config file (iOS: React Native's scripts/xcode/ccache.conf, because Xcode starts
 //                                  the compiler wrappers WITHOUT the job's CCACHE_* environment: a cold cache dir was seen in run 1)
 // Format: 'AQC1' | IV(12) | ciphertext | GCM tag(16): streamed, so a cache of a few hundred MB needs no big buffer.
@@ -72,6 +73,24 @@ export function setCcacheProp(file) {
   return j;
 }
 
+/**
+ * React Native's scripts/xcode/ccache-clang(++).sh end in `exec $CCACHE_BINARY clang "$@"`. CCACHE_BINARY is a build setting that
+ * the pods set, but Xcode does not hand it to the compiler wrapper (run 2: 999 wrapper calls, an empty cache): the line ran
+ * `exec clang` and no compile went through ccache. This writes the ccache path into both scripts of the runner's copy.
+ * Returns the number of scripts changed.
+ */
+export function wrapCcache(scriptsDir, ccacheBin) {
+  let n = 0;
+  for (const f of ['ccache-clang.sh', 'ccache-clang++.sh']) {
+    const p = path.join(scriptsDir, f);
+    const t = fs.readFileSync(p, 'utf8');
+    if (!/exec \$CCACHE_BINARY /.test(t)) throw new Error(f + ' has no "exec $CCACHE_BINARY" line (React Native changed it?)');
+    fs.writeFileSync(p, t.replace(/exec \$CCACHE_BINARY /g, () => 'exec "' + ccacheBin + '" '));
+    n++;
+  }
+  return n;
+}
+
 /** Sets key = value lines in a ccache config file (an existing key is replaced, others are kept). Returns the new text. */
 export function setConfKeys(file, pairs) {
   let lines = [];
@@ -91,8 +110,9 @@ export function setConfKeys(file, pairs) {
 async function main(argv) {
   const [mode, ...a] = argv;
   if (mode === 'props') { setCcacheProp(a[0]); console.log('apple.ccacheEnabled set in ' + path.basename(a[0])); return 0; }
+  if (mode === 'wrap') { console.log('ccache wrappers now call ' + a[1] + ' (' + wrapCcache(a[0], a[1]) + ' scripts)'); return 0; }
   if (mode === 'conf') { setConfKeys(a[0], a.slice(1)); console.log('ccache config set in ' + path.basename(a[0]) + ': ' + a.slice(1).map((p) => p.split('=')[0]).join(', ')); return 0; }
-  if (!['seal', 'open'].includes(mode)) throw new Error('usage: app-cache.mjs seal <file> <base> <rel>... | open <file> <base> | props <file> | conf <file> key=value...');
+  if (!['seal', 'open'].includes(mode)) throw new Error('usage: app-cache.mjs seal <file> <base> <rel>... | open <file> <base> | props <file> | conf <file> key=value... | wrap <scriptsDir> <ccache>');
   const key = keyFromEnv();
   if (!key) { console.log('compile cache: no APP_QA_CACHE_KEY, skipped'); return 0; }
   const t0 = Date.now();

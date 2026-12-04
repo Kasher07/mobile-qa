@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { keyFromEnv, openCache, sealCache, setCcacheProp, setConfKeys } from '../runner/app-cache.mjs';
+import { keyFromEnv, openCache, sealCache, setCcacheProp, setConfKeys, wrapCcache } from '../runner/app-cache.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aqc-test-'));
 const script = path.join(import.meta.dirname, '..', 'runner', 'app-cache.mjs');
@@ -103,4 +103,15 @@ test('the command line: conf', () => {
   const r = spawnSync(process.execPath, [script, 'conf', f, 'base_dir=/x', 'hash_dir=false'], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /base_dir, hash_dir/);
   assert.equal(fs.readFileSync(f, 'utf8'), 'base_dir = /x\nhash_dir = false\n');
+});
+
+test('wrap: both React Native wrappers call ccache by its path (Xcode does not pass CCACHE_BINARY on); a changed script is an error', () => {
+  const d = tmp();
+  for (const f of ['ccache-clang.sh', 'ccache-clang++.sh']) fs.writeFileSync(path.join(d, f), '#!/bin/sh\nSCRIPT_DIR=x\nexec $CCACHE_BINARY ' + (f.includes('++') ? 'clang++' : 'clang') + ' "$@"\n');
+  assert.equal(wrapCcache(d, '/opt/homebrew/bin/ccache'), 2);
+  assert.match(fs.readFileSync(path.join(d, 'ccache-clang.sh'), 'utf8'), /^exec "\/opt\/homebrew\/bin\/ccache" clang "\$@"$/m);
+  assert.match(fs.readFileSync(path.join(d, 'ccache-clang++.sh'), 'utf8'), /^exec "\/opt\/homebrew\/bin\/ccache" clang\+\+ "\$@"$/m);
+  assert.throws(() => wrapCcache(d, '/x/ccache'), /no "exec \$CCACHE_BINARY" line/);
+  const r = spawnSync('bash', ['-n', path.join(d, 'ccache-clang.sh')], { encoding: 'utf8' });
+  assert.equal(r.status, 0);
 });
