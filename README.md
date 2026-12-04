@@ -244,8 +244,8 @@ shard result mapping, the parallel download and the iOS runner's verdict in `tes
 ### Where the time goes, and what is cached
 
 - Results are downloaded six at a time (retry on GitHub 5xx / egress throttling unchanged, per artifact).
-- Caches (this repo is public and the app private: only public downloads are cached, never DerivedData, ccache, a Gradle build
-  cache or the app's `node_modules`; `test/workflows.test.mjs` checks every cache path): `~/.npm` (Android and iOS), Gradle's
+- Caches (this repo is public and the app private: public downloads are cached as they are; anything the app's code went into (ccache,
+  Gradle build cache; never DerivedData or the app's `node_modules`) only sealed, see the next item; `test/workflows.test.mjs` checks every cache path): `~/.npm` (Android and iOS), Gradle's
   `~/.gradle/caches/modules-2` + `~/.gradle/wrapper` (key: hash of the wrapper properties and the package-lock), CocoaPods'
   `~/Library/Caches/CocoaPods` (key: hash of `Podfile.lock` when the app has one, else the package-lock), Maestro's zip on Android.
   On iOS the Maestro zip is fetched in the background at the start of the shard instead (the cache restore took 42-107 s).
@@ -253,14 +253,35 @@ shard result mapping, the parallel download and the iOS runner's verdict in `tes
   only as ONE encrypted file (`sealed-cache/<name>.enc`, AES-256-GCM, streamed) in `actions/cache`, never as a directory
   (`test/workflows.test.mjs` allows no other compile-cache path). The per-call key (`APP_QA_KEY`) is fresh each call, so a cache
   sealed in one run could not be opened in the next: a second, long-lived key `app-qa-cache.key` is created once in the kit folder
-  (next to `codemagic.token`, `crypto.randomBytes`, never printed, never an input) and `bin/app-qa.mjs` hands it to the run as the
-  repo secret `APP_QA_CACHE_KEY`, the same way as the per-call key. No key, a missing cache or one that does not open (other key,
-  damaged: nothing is unpacked before the GCM tag has been checked) means a cold build, never a failed one. Restore: unseal + untar
-  before the build; save: only after a green build (the seal step has no `always()`). Keys: `ccache-ios-<hash of package-lock>-<run id>`
-  / `build-android-...` with restore-keys on the hash alone and on the platform alone (a changed dependency starts from the last cache).
-  iOS: ccache (`brew install ccache`) through React Native's wrappers (`apple.ccacheEnabled` is written into `ios/Podfile.properties.json`
-  after `expo prebuild`, the app's `app.json` is not touched); Android: Gradle `--build-cache` (Kotlin, Java, R8, dex) plus ccache for
-  the C++ that React Native's CMake honours. `ccache -s` and the Gradle profile go into the sealed build log (`ccache.log`, `gradle-profile.html`).
+  (next to `codemagic.token`, `crypto.randomBytes`, never printed, never an input) and `bin/app-qa.mjs` (and `bin/store-ios.mjs`)
+  hand it to the run as the repo secret `APP_QA_CACHE_KEY`, the same way as the per-call key (the secret is left in place: it holds no
+  data and the next call sets the same value). No key, a missing cache or one that does not open (other key, damaged: nothing is
+  unpacked before the GCM tag has been checked) means a cold build, never a failed one; deleting the key file starts all caches cold.
+  Restore: unseal + untar before the build; save: only after a green build, never failing the job (a watchdog ends the step after
+  10 minutes) and not at all when nothing was added since the cache was opened (`snap` / `APP_CACHE_SNAPSHOT`). Keys:
+  `ccache-ios-<hash of package-lock>-<run id>` / `build-android-...`, restore-keys on the hash alone and on the platform alone (a changed
+  dependency starts from the last cache). A cache saved on a branch is readable only from that branch and from branches of main
+  once it is on main: the first run after a merge is cold.
+  - iOS: ccache (`brew install ccache`). React Native's wrappers (`scripts/xcode/ccache-clang.sh`) need two fixes that
+    `app-cache.mjs` makes in the runner's copy of `node_modules`: Xcode starts them without the job's `CCACHE_*` variables (so the cache
+    dir, size and base dir go into their `ccache.conf`) and without the `CCACHE_BINARY` build setting (so the ccache path is written into the
+    scripts; before that fix 999 wrapper calls ran plain `clang`). `apple.ccacheEnabled` is written into `ios/Podfile.properties.json`
+    after `expo prebuild`; the app's `app.json` is not touched. Only C/C++/Obj-C is cached (728 compiles of RNScreens, Reanimated, SVG, ...);
+    Swift, the asset catalog and the script phases are not.
+  - Android: Gradle `--build-cache` (Kotlin, Java, KSP: 446 of ~510 tasks come from it) and ccache for every module's C++
+    (`CMAKE_*_COMPILER_LAUNCHER=ccache`; React Native's own cmake adds it only for the app module, and ccache accepts both), a 6 GB Gradle
+    heap instead of the app's 2 GB (R8 328 s -> 190 s) and no lint of the QA APK (`-x lintVitalRelease`).
+  - `ccache -s` (iOS and Android), `xcodebuild -showBuildTimingSummary` and the Gradle profile (`gradle-profile.html`) go into the sealed
+    build log (`out/build-<platform>/`); the public log gets the hit counts only.
+  - `eas-store-ios.yml` uses the same cache through a `pod` wrapper (`runner/pod-ccache.sh`): `eas build --local` runs prebuild and pod install
+    itself, so the wrapper does the Podfile property, the ccache path and the conf right before `pod install`. Not run yet (a store build uploads
+    to TestFlight): the first store build after this is the test, and falls back to a cold build if the wrapper is not in the path.
+  - The npm cache is keyed by the hash of the app's lockfile (an exact hit saves nothing; the old key per run stored ~0.9 GB per run and
+    the repo's cache total reached 9.7 of 10 GB).
+  - Measured 2026-12-04 on the PTH app (Expo SDK 58, 4 real runs, `--full`, GitHub lane): iOS xcodebuild 1118 / 1477 s cold -> 602 / 630 s warm
+    (728 of 728 compiles from the cache, cache 112 MB sealed); Android assembleRelease 776 s cold -> 733 s (Gradle cache only) -> 509 s
+    (+ heap, no lint, C++ cold) -> 449 s fully warm (cache 412 MB sealed). What is left: iOS asset catalog (CompileAssetCatalogVariant 383 s
+    summed over 3 tasks), Swift (332 s), script phases (309 s); Android R8 (190 s), CMake configure + link (130 + 130 s), the JS bundle (100 s).
 
 ### Home-screen widgets (`--widgets`)
 

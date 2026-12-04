@@ -108,3 +108,24 @@ test('eas-store-ios.yml: its only cache is the sealed compile cache, opened and 
   assert.ok(!/always\(\)|failure\(\)/.test(String(steps[seal].if || '')));
   assert.match(steps[open].run, /runner\/pod-ccache\.sh/);
 });
+
+test('app-qa.yml: the npm cache is keyed by the lockfile hash (an exact hit saves nothing) and restored after the app is unpacked; an unchanged compile cache is not saved again', () => {
+  const wf = parse(fs.readFileSync(new URL('../.github/workflows/app-qa.yml', import.meta.url), 'utf8'));
+  for (const [name, job] of Object.entries(wf.jobs)) {
+    const idx = job.steps.findIndex((s) => /^actions\/cache@/.test(s.uses || '') && s.with.path === '~/.npm');
+    if (idx < 0) continue;
+    assert.ok(!/run_id/.test(job.steps[idx].with.key), name + ': a npm key per run stores ~0.9 GB per run');
+    assert.match(job.steps[idx].with.key, /hashFiles\('app\/package-lock\.json'\)/);
+    const fetch = job.steps.findIndex((s) => /app-fetch\.mjs/.test(s.run || ''));
+    assert.ok(fetch >= 0 && fetch < idx, name + ': the lockfile exists only after the app is unpacked');
+  }
+  for (const name of ['ios-app', 'android-app']) {
+    const steps = wf.jobs[name].steps;
+    const snap = steps.findIndex((s) => /app-cache\.mjs snap /.test(s.run || ''));
+    const open = steps.findIndex((s) => /app-cache\.mjs open /.test(s.run || ''));
+    const seal = steps.findIndex((s) => /app-cache\.mjs seal /.test(s.run || ''));
+    assert.ok(open >= 0 && snap >= 0 && seal > snap, name + ': snapshot of the opened cache, compared at seal time');
+    assert.match(steps[seal].env.APP_CACHE_SNAPSHOT, /cache\.snap$/);
+    assert.match(steps[snap].run, /snap [^\n]*\|\| true/);
+  }
+});

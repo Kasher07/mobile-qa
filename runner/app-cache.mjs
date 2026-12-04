@@ -11,7 +11,7 @@
 // Format: 'AQC1' | IV(12) | ciphertext | GCM tag(16): streamed, so a cache of a few hundred MB needs no big buffer.
 // Nothing is unpacked before the tag has been checked.
 import { spawn } from 'node:child_process';
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,6 +28,25 @@ const tarProc = (args, cwd, stdio, okCodes = [0]) => {
   const done = new Promise((ok, fail) => { p.on('error', fail); p.on('close', (c) => (okCodes.includes(c) ? ok() : fail(new Error('tar ' + args[0] + ' exit ' + c)))); });
   return { p, done };
 };
+
+/**
+ * A digest of what is in the cache paths: every file's relative path and size, without ccache's counters (`stats`) and temp dir.
+ * The seal step compares it with the one taken right after the cache was opened: an unchanged cache is not saved again (every
+ * run saved a new ~0.4 GB entry under its own key, and the repo's 10 GB cache limit was reached after a few runs).
+ */
+export function digestTree(base, rels) {
+  const lines = [];
+  const walk = (rel) => {
+    const abs = path.join(base, rel);
+    let st; try { st = fs.lstatSync(abs); } catch { return; }
+    if (st.isDirectory()) {
+      if (path.basename(rel) === 'tmp') return;
+      for (const n of fs.readdirSync(abs).sort()) walk(rel + '/' + n);
+    } else if (!/^(stats|stats\.lock)$/.test(path.basename(rel))) lines.push(rel + ':' + st.size);
+  };
+  for (const r of rels) walk(r.replace(/\\/g, '/'));
+  return createHash('sha256').update(lines.join('\n')).digest('hex');
+}
 
 /** Seals the existing paths <base>/<rel> into file. Returns the sealed size in bytes (0 when none of the paths exist). */
 export async function sealCache(key, file, base, rels, progress = null) {
@@ -112,9 +131,10 @@ export function setConfKeys(file, pairs) {
 async function main(argv) {
   const [mode, ...a] = argv;
   if (mode === 'props') { setCcacheProp(a[0]); console.log('apple.ccacheEnabled set in ' + path.basename(a[0])); return 0; }
+  if (mode === 'snap') { fs.writeFileSync(a[0], digestTree(a[1], a.slice(2)) + '\n'); console.log('compile cache snapshot taken'); return 0; }
   if (mode === 'wrap') { console.log('ccache wrappers now call ' + a[1] + ' (' + wrapCcache(a[0], a[1]) + ' scripts)'); return 0; }
   if (mode === 'conf') { setConfKeys(a[0], a.slice(1)); console.log('ccache config set in ' + path.basename(a[0]) + ': ' + a.slice(1).map((p) => p.split('=')[0]).join(', ')); return 0; }
-  if (!['seal', 'open'].includes(mode)) throw new Error('usage: app-cache.mjs seal <file> <base> <rel>... | open <file> <base> | props <file> | conf <file> key=value... | wrap <scriptsDir> <ccache>');
+  if (!['seal', 'open'].includes(mode)) throw new Error('usage: app-cache.mjs seal <file> <base> <rel>... | open <file> <base> | props <file> | conf <file> key=value... | wrap <scriptsDir> <ccache> | snap <file> <base> <rel>...');
   const key = keyFromEnv();
   if (!key) { console.log('compile cache: no APP_QA_CACHE_KEY, skipped'); return 0; }
   const t0 = Date.now();
@@ -123,6 +143,14 @@ async function main(argv) {
   const limit = Number(process.env.APP_CACHE_TIMEOUT_S) || 600;
   setTimeout(() => { console.error('compile cache ' + mode + ' timed out after ' + limit + ' s'); process.exit(3); }, limit * 1000).unref();
   if (mode === 'seal') {
+    // APP_CACHE_SNAPSHOT: the file written by `snap` right after `open`. Nothing new since = nothing to save: the sealed file is
+    // removed so that the cache action finds no path and stores no new entry.
+    const snapFile = process.env.APP_CACHE_SNAPSHOT;
+    if (snapFile && fs.existsSync(snapFile) && fs.readFileSync(snapFile, 'utf8').trim() === digestTree(a[1], a.slice(2))) {
+      fs.rmSync(a[0], { force: true });
+      console.log('compile cache unchanged since it was opened: not saved again');
+      return 0;
+    }
     let last = 0;
     const n = await sealCache(key, a[0], a[1], a.slice(2), (bytes) => { if (Date.now() - last > 15000) { last = Date.now(); console.log('  sealing: ' + Math.round(bytes / 1048576) + ' MB packed after ' + Math.round((Date.now() - t0) / 1000) + ' s'); } });
     console.log('compile cache sealed: ' + n + ' bytes in ' + Math.round((Date.now() - t0) / 1000) + ' s');

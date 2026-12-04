@@ -76,6 +76,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/shim" && cp runner/pod-ccache.sh "$RUNNER_TEMP/shim/pod" && chmod +x "$RUNNER_TEMP/shim/pod"
           echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
           node runner/app-cache.mjs open sealed-cache/ccache-store.enc "$HOME"
+          node runner/app-cache.mjs snap "$RUNNER_TEMP/cache.snap" "$HOME" .ccache-app || true
           CCACHE_DIR="$HOME/.ccache-app" ccache -z > /dev/null 2>&1 || true
       - name: Build the signed .ipa (eas build --local)
         working-directory: app
@@ -100,6 +101,7 @@ jobs:
       - name: Seal the compile cache for the next run
         env:
           APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
+          APP_CACHE_SNAPSHOT: ${{ runner.temp }}/cache.snap
         run: node runner/app-cache.mjs seal sealed-cache/ccache-store.enc "$HOME" .ccache-app || echo "compile cache not saved, the next run starts cold"
       - name: Submit to App Store Connect (eas submit)
         working-directory: app

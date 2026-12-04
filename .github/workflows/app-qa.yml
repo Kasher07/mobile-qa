@@ -77,18 +77,20 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 26
-      # ~/.npm holds only public registry tarballs (keyed by the OS: the app's lockfile is encrypted until fetched).
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: npm-${{ runner.os }}-
       - name: Fetch and decrypt the app
         env:
           GH_TOKEN: ${{ github.token }}
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
           SHELL_PLATFORM: ios
         run: node runner/app-fetch.mjs
+      # ~/.npm holds only public registry tarballs. Keyed by the hash of the app's lockfile (known once the app is unpacked): the same
+      # lockfile is an exact hit and saves nothing (a key per run stored ~0.9 GB per run and filled the repo's 10 GB cache limit);
+      # a changed lockfile starts from the previous cache.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
       - name: Install dependencies
         working-directory: app
         run: npm ci --no-audit --no-fund --loglevel=error --prefer-offline
@@ -124,6 +126,7 @@ jobs:
           command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache > "$RUNNER_TEMP/brew.log" 2>&1 || echo "ccache not installed: cold build"
           echo "USE_CCACHE=1" >> "$GITHUB_ENV"
           node runner/app-cache.mjs open sealed-cache/ccache-ios.enc "$HOME"
+          node runner/app-cache.mjs snap "$RUNNER_TEMP/cache.snap" "$HOME" .ccache-app || true
           # Xcode starts React Native's compiler wrappers without this job's CCACHE_* environment (run 1: 999 wrapper calls, an empty
           # CCACHE_DIR), so the settings go into the config file the wrappers load (scripts/xcode/ccache.conf of the runner's copy).
           RN_XCODE="$PWD/app/node_modules/react-native/scripts/xcode"
@@ -159,6 +162,7 @@ jobs:
         if: ${{ !contains(inputs.reuse, 'ios') }}
         env:
           APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
+          APP_CACHE_SNAPSHOT: ${{ runner.temp }}/cache.snap
         run: node runner/app-cache.mjs seal sealed-cache/ccache-ios.enc "$HOME" .ccache-app || echo "compile cache not saved, the next run starts cold"
       - name: Seal the app for the flow jobs
         env:
@@ -280,18 +284,20 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 26
-      # ~/.npm holds only public registry tarballs (keyed by the OS: the app's lockfile is encrypted until fetched).
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: npm-${{ runner.os }}-
       - name: Fetch and decrypt the app
         env:
           GH_TOKEN: ${{ github.token }}
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
           SHELL_PLATFORM: android
         run: node runner/app-fetch.mjs
+      # ~/.npm holds only public registry tarballs. Keyed by the hash of the app's lockfile (known once the app is unpacked): the same
+      # lockfile is an exact hit and saves nothing (a key per run stored ~0.9 GB per run and filled the repo's 10 GB cache limit);
+      # a changed lockfile starts from the previous cache.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
       - name: Install dependencies
         working-directory: app
         run: npm ci --no-audit --no-fund --loglevel=error --prefer-offline
@@ -336,6 +342,7 @@ jobs:
             echo "CCACHE_COMPILERCHECK=%compiler% --version"
           } >> "$GITHUB_ENV"
           node runner/app-cache.mjs open sealed-cache/build-android.enc "$HOME"
+          node runner/app-cache.mjs snap "$RUNNER_TEMP/cache.snap" "$HOME" .ccache-app .gradle/caches/build-cache-1 || true
           CCACHE_DIR="$HOME/.ccache-app" ccache -z > /dev/null 2>&1 || true
       - name: Build release APK (x86_64 for the emulator)
         if: ${{ !contains(inputs.reuse, 'android') }}
@@ -359,6 +366,7 @@ jobs:
         if: ${{ !contains(inputs.reuse, 'android') }}
         env:
           APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
+          APP_CACHE_SNAPSHOT: ${{ runner.temp }}/cache.snap
         run: |
           free -m | sed -n 2p; df -h / | tail -1; du -sh "$HOME/.ccache-app" "$HOME/.gradle/caches/build-cache-1" 2>/dev/null
           node runner/app-cache.mjs seal sealed-cache/build-android.enc "$HOME" .ccache-app .gradle/caches/build-cache-1 || echo "compile cache not saved, the next run starts cold"
@@ -429,12 +437,6 @@ jobs:
         if: contains(inputs.reuse, 'android')
         with:
           node-version: 26
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: contains(inputs.reuse, 'android')
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: npm-${{ runner.os }}-
       - name: Fetch and decrypt the app and the kept build
         if: contains(inputs.reuse, 'android')
         env:
@@ -442,6 +444,12 @@ jobs:
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
           SHELL_PLATFORM: android
         run: node runner/app-fetch.mjs
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: contains(inputs.reuse, 'android')
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-
       # The app's own packages install and run without the key or the token in their environment.
       - name: Swap the new JS into the kept build
         if: contains(inputs.reuse, 'android')

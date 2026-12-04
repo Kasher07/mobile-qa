@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { keyFromEnv, openCache, sealCache, setCcacheProp, setConfKeys, wrapCcache } from '../runner/app-cache.mjs';
+import { keyFromEnv, openCache, sealCache, digestTree, setCcacheProp, setConfKeys, wrapCcache } from '../runner/app-cache.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aqc-test-'));
 const script = path.join(import.meta.dirname, '..', 'runner', 'app-cache.mjs');
@@ -121,4 +121,28 @@ test('sealCache reports progress while tar output flows (the seal step logs it, 
   const seen = [];
   await sealCache(randomBytes(32), path.join(d, 'c.enc'), d, ['big.bin'], (n) => seen.push(n));
   assert.ok(seen.length >= 1 && seen.every((n, i) => i === 0 || n > seen[i - 1]) && seen.at(-1) > 3 << 20);
+});
+
+test('digestTree ignores ccache counters and temp files, sees a new or resized object; an unchanged cache is not sealed again', () => {
+  const d = tmp(); const cc = path.join(d, '.ccache-app');
+  fs.mkdirSync(path.join(cc, '0', '1'), { recursive: true }); fs.mkdirSync(path.join(cc, 'tmp'));
+  fs.writeFileSync(path.join(cc, '0', '1', 'abc.R'), 'object-1'); fs.writeFileSync(path.join(cc, '0', 'stats'), '1 2 3');
+  const a = digestTree(d, ['.ccache-app', 'missing']);
+  fs.writeFileSync(path.join(cc, '0', 'stats'), 'counters changed 999'); fs.writeFileSync(path.join(cc, 'tmp', 'x'), 'temp');
+  assert.equal(digestTree(d, ['.ccache-app', 'missing']), a);
+  fs.writeFileSync(path.join(cc, '0', '1', 'def.R'), 'object-2');
+  assert.notEqual(digestTree(d, ['.ccache-app']), a);
+  // command line: snap, then seal with the snapshot
+  const env = { APP_QA_CACHE_KEY: randomBytes(32).toString('hex') };
+  const run = (e, ...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env, ...e } });
+  const snap = path.join(d, 'cache.snap'); const sealed = path.join(d, 'out', 'c.enc');
+  assert.equal(run({}, 'snap', snap, d, '.ccache-app').status, 0);
+  fs.mkdirSync(path.dirname(sealed), { recursive: true }); fs.writeFileSync(sealed, 'the file restored from the cache');
+  let r = run({ APP_CACHE_SNAPSHOT: snap }, 'seal', sealed, d, '.ccache-app');
+  assert.match(r.stdout, /unchanged since it was opened/); assert.ok(!fs.existsSync(sealed));
+  fs.writeFileSync(path.join(cc, '0', '1', 'ghi.R'), 'object-3');
+  r = run({ APP_CACHE_SNAPSHOT: snap }, 'seal', sealed, d, '.ccache-app');
+  assert.match(r.stdout, /sealed: \d+ bytes/); assert.ok(fs.statSync(sealed).size > 28);
+  fs.rmSync(sealed); r = run({}, 'seal', sealed, d, '.ccache-app');
+  assert.match(r.stdout, /sealed: /, 'no snapshot (a cold start) always saves');
 });
