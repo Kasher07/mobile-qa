@@ -132,7 +132,8 @@ jobs:
           node runner/app-cache.mjs wrap "$RN_XCODE" "$(command -v ccache)" || echo "ccache wrappers not patched: cold build"
           node runner/app-cache.mjs conf "$RN_CONF" "cache_dir=$HOME/.ccache-app" max_size=1500M "base_dir=$GITHUB_WORKSPACE" hash_dir=false "compiler_check=%compiler% --version"
           echo "CCACHE_CONFIGPATH=$RN_CONF" >> "$GITHUB_ENV"
-          ccache -z > /dev/null 2>&1 || true
+          # Zero the counters of the restored cache (they travel in it): the hit rate printed later is this build's own.
+          CCACHE_CONFIGPATH="$RN_CONF" ccache -z > /dev/null 2>&1 || true
       - name: Native project (expo prebuild + pods)
         if: ${{ !contains(inputs.reuse, 'ios') }}
         working-directory: app
@@ -335,7 +336,7 @@ jobs:
             echo "CCACHE_COMPILERCHECK=%compiler% --version"
           } >> "$GITHUB_ENV"
           node runner/app-cache.mjs open sealed-cache/build-android.enc "$HOME"
-          ccache -z > /dev/null 2>&1 || true
+          CCACHE_DIR="$HOME/.ccache-app" ccache -z > /dev/null 2>&1 || true
       - name: Build release APK (x86_64 for the emulator)
         if: ${{ !contains(inputs.reuse, 'android') }}
         working-directory: app/android

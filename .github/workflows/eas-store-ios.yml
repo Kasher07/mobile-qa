@@ -76,7 +76,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/shim" && cp runner/pod-ccache.sh "$RUNNER_TEMP/shim/pod" && chmod +x "$RUNNER_TEMP/shim/pod"
           echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
           node runner/app-cache.mjs open sealed-cache/ccache-store.enc "$HOME"
-          ccache -z > /dev/null 2>&1 || true
+          CCACHE_DIR="$HOME/.ccache-app" ccache -z > /dev/null 2>&1 || true
       - name: Build the signed .ipa (eas build --local)
         working-directory: app
         env:
