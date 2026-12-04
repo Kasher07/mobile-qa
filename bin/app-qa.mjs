@@ -394,8 +394,9 @@ async function waitGithub() {
       v = JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'status,conclusion,jobs']));
       apiErrors = 0;
     } catch (e) {
-      // GitHub answers 5xx now and then: keep waiting rather than throwing the run away.
-      if (++apiErrors > 20) throw e;
+      // GitHub answers 5xx now and then: keep waiting rather than throwing the run away. 60 x ~40 s = ~40 min: the 2026-12-04 Actions
+      // incident answered 502 on this call for 14 min and the old limit of 20 threw away a 40-minute PTH store-gate run.
+      if (++apiErrors > 60) throw e;
       log('GitHub API error while polling (' + String(e.stderr || e.message).split('\n')[0].slice(0, 120) + '), retrying');
       await sleep(30000);
       continue;
