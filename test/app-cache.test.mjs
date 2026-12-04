@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { keyFromEnv, openCache, sealCache, setCcacheProp } from '../runner/app-cache.mjs';
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'aqc-test-'));
+const script = path.join(import.meta.dirname, '..', 'runner', 'app-cache.mjs');
+
+test('seal then open restores the files; the sealed file holds nothing readable', async () => {
+  const d = tmp(); const key = randomBytes(32);
+  fs.mkdirSync(path.join(d, 'a', 'b'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'a', 'b', 'x.o'), 'SECRET-COMPILED-CODE-' + 'z'.repeat(5000));
+  fs.writeFileSync(path.join(d, 'y.txt'), 'second');
+  const f = path.join(d, 'out', 'c.enc');
+  const n = await sealCache(key, f, d, ['a', 'y.txt', 'missing-dir']);
+  assert.ok(n > 0 && n === fs.statSync(f).size);
+  assert.ok(!fs.readFileSync(f).includes('SECRET-COMPILED-CODE'));
+  const dest = tmp();
+  assert.equal(await openCache(key, f, dest), 'opened');
+  assert.equal(fs.readFileSync(path.join(dest, 'a', 'b', 'x.o'), 'utf8').slice(0, 21), 'SECRET-COMPILED-CODE-');
+  assert.equal(fs.readFileSync(path.join(dest, 'y.txt'), 'utf8'), 'second');
+});
+
+test('a cache that does not open is a cold start and unpacks nothing: other key, flipped byte, truncated, not ours, missing', async () => {
+  const d = tmp(); const key = randomBytes(32);
+  fs.writeFileSync(path.join(d, 'x'), 'data'.repeat(1000));
+  const f = path.join(d, 'c.enc');
+  await sealCache(key, f, d, ['x']);
+  const good = fs.readFileSync(f);
+  const attempt = async (k, bytes) => { const dest = tmp(); const g = path.join(dest, '..', path.basename(dest) + '.enc'); fs.writeFileSync(g, bytes); const r = await openCache(k, g, dest); return [r, fs.readdirSync(dest).length]; };
+  assert.deepEqual(await attempt(randomBytes(32), good), ['bad', 0]);
+  const flipped = Buffer.from(good); flipped[20] ^= 1;
+  assert.deepEqual(await attempt(key, flipped), ['bad', 0]);
+  assert.deepEqual(await attempt(key, good.subarray(0, good.length - 5)), ['bad', 0]);
+  assert.deepEqual(await attempt(key, Buffer.from('not a cache at all, just text, long enough to pass the size check')), ['bad', 0]);
+  assert.equal(await openCache(key, path.join(d, 'nope.enc'), tmp()), 'missing');
+});
+
+test('sealing nothing writes no file', async () => {
+  const d = tmp();
+  assert.equal(await sealCache(randomBytes(32), path.join(d, 'c.enc'), d, ['nothing']), 0);
+  assert.ok(!fs.existsSync(path.join(d, 'c.enc')));
+});
+
+test('keyFromEnv accepts only 64 hex digits', () => {
+  assert.equal(keyFromEnv({}), null);
+  assert.equal(keyFromEnv({ APP_QA_CACHE_KEY: 'abc' }), null);
+  assert.equal(keyFromEnv({ APP_QA_CACHE_KEY: 'g'.repeat(64) }), null);
+  assert.equal(keyFromEnv({ APP_QA_CACHE_KEY: 'a1'.repeat(32) }).length, 32);
+});
+
+test('the command line: no key = skipped with exit 0 (the build goes on cold); with a key a round trip works', () => {
+  const d = tmp(); fs.writeFileSync(path.join(d, 'x'), 'hello');
+  const run = (env, ...a) => spawnSync(process.execPath, [script, ...a], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
+  const f = path.join(d, 'c.enc');
+  let r = run({}, 'seal', f, d, 'x');
+  assert.equal(r.status, 0); assert.match(r.stdout, /skipped/); assert.ok(!fs.existsSync(f));
+  r = run({}, 'open', f, tmp());
+  assert.equal(r.status, 0); assert.match(r.stdout, /skipped/);
+  const env = { APP_QA_CACHE_KEY: randomBytes(32).toString('hex') };
+  r = run(env, 'seal', f, d, 'x'); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /sealed: \d+ bytes/);
+  const dest = tmp();
+  r = run(env, 'open', f, dest); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /opened/);
+  assert.equal(fs.readFileSync(path.join(dest, 'x'), 'utf8'), 'hello');
+  r = run({ APP_QA_CACHE_KEY: randomBytes(32).toString('hex') }, 'open', f, tmp());
+  assert.equal(r.status, 0); assert.match(r.stdout, /cold build/);
+  assert.equal(run(env, 'bogus').status, 1);
+});
+
+test('props: sets apple.ccacheEnabled and keeps the other Podfile properties; creates the file when prebuild wrote none', () => {
+  const d = tmp(); const f = path.join(d, 'Podfile.properties.json');
+  fs.writeFileSync(f, JSON.stringify({ 'expo.jsEngine': 'hermes', 'newArchEnabled': 'true' }));
+  const j = setCcacheProp(f);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')), { 'expo.jsEngine': 'hermes', newArchEnabled: 'true', 'apple.ccacheEnabled': 'true' });
+  assert.equal(j['apple.ccacheEnabled'], 'true');
+  const g = path.join(d, 'new.json');
+  setCcacheProp(g);
+  assert.deepEqual(JSON.parse(fs.readFileSync(g, 'utf8')), { 'apple.ccacheEnabled': 'true' });
+});

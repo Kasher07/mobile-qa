@@ -143,6 +143,20 @@ export function summarize({ outDir, platform, shards, log }) {
 
 // ---- Codemagic (free personal plan: 500 macOS M2 minutes a month, one build at a time)
 export const kitDir = () => path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.cache'), 'kit-app-qa');
+/**
+ * The long-lived key that seals the native compile caches (runner/app-cache.mjs; repo secret APP_QA_CACHE_KEY). Unlike the
+ * per-call key it must stay the same from call to call, or the cache of the last run cannot be opened. It is created once
+ * (64 hex digits from crypto.randomBytes) in the kit folder, next to codemagic.token, and never printed or sent as an input.
+ * A file that exists but is malformed is replaced (the old caches then start cold).
+ */
+export function cacheKeyHex(dir = kitDir()) {
+  const f = path.join(dir, 'app-qa-cache.key');
+  try { const k = fs.readFileSync(f, 'utf8').trim(); if (/^[0-9a-f]{64}$/.test(k)) return k; } catch { /* first use */ }
+  const k = randomBytes(32).toString('hex');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(f, k + '\n', { mode: 0o600 });
+  return k;
+}
 /** Build states Codemagic never leaves; everything else (queued, preparing, fetching, building, ...) is still going. */
 export const CM_FINAL = ['finished', 'failed', 'canceled', 'timeout', 'skipped', 'warning'];
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };

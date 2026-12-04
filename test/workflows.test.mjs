@@ -36,16 +36,55 @@ test('app-qa.yml: ten dispatch inputs at most; the iOS shards come from ios_grou
   assert.ok(ios.steps.some((s) => /res-ios-shard-/.test(s.with?.name || '')));
 });
 
-test('app-qa.yml: the repo is public and the app private, so a cache holds only public downloads', () => {
+// A compile cache holds the app's compiled code. The repo is public, so it may be stored only as ONE sealed file
+// (sealed-cache/*.enc, made by runner/app-cache.mjs with APP_QA_CACHE_KEY); never as the cache directory itself.
+export const SEALED_CACHE = /^sealed-cache\/[a-z0-9-]+\.enc$/;
+export const PUBLIC_CACHE_PATHS = new Set(['~/.npm', '~/maestro-cache', '~/.gradle/caches/modules-2', '~/.gradle/wrapper', '~/Library/Caches/CocoaPods']);
+test('app-qa.yml: the repo is public and the app private, so a cache holds only public downloads or one sealed file', () => {
   const wf = parse(fs.readFileSync(new URL('../.github/workflows/app-qa.yml', import.meta.url), 'utf8'));
-  const allowed = new Set(['~/.npm', '~/maestro-cache', '~/.gradle/caches/modules-2', '~/.gradle/wrapper', '~/Library/Caches/CocoaPods']);
-  let caches = 0;
+  let caches = 0; let sealed = 0;
   for (const job of Object.values(wf.jobs)) {
     for (const s of job.steps || []) {
       if (!/^actions\/cache@/.test(s.uses || '')) continue;
       caches++;
-      for (const p of String(s.with.path).split('\n').map((x) => x.trim()).filter(Boolean)) assert.ok(allowed.has(p), 'cache path ' + p + ' may hold the app\'s own code or output');
+      for (const p of String(s.with.path).split('\n').map((x) => x.trim()).filter(Boolean)) {
+        if (SEALED_CACHE.test(p)) { sealed++; continue; }
+        assert.ok(PUBLIC_CACHE_PATHS.has(p), 'cache path ' + p + ' may hold the app\'s own code or output (only sealed-cache/<name>.enc is allowed for a compile cache)');
+      }
     }
   }
-  assert.ok(caches >= 5);
+  assert.ok(caches >= 7);
+  assert.equal(sealed, 2, 'one sealed compile cache per native build job');
+});
+
+test('app-qa.yml: every sealed compile cache is opened and sealed with APP_QA_CACHE_KEY, saved only after a green build, never with the per-call key', () => {
+  const wf = parse(fs.readFileSync(new URL('../.github/workflows/app-qa.yml', import.meta.url), 'utf8'));
+  for (const jobName of ['ios-app', 'android-app']) {
+    const steps = wf.jobs[jobName].steps;
+    const idx = (re) => steps.findIndex((s) => re.test(s.run || ''));
+    const open = idx(/app-cache\.mjs open sealed-cache\//);
+    const build = steps.findIndex((s) => /xcodebuild|gradlew/.test(s.run || ''));
+    const seal = idx(/app-cache\.mjs seal sealed-cache\//);
+    const cacheStep = steps.findIndex((s) => /^actions\/cache@/.test(s.uses || '') && SEALED_CACHE.test(String(s.with.path)));
+    assert.ok(cacheStep >= 0 && cacheStep < open && open < build && build < seal, jobName + ': restore, open, build, seal in this order');
+    for (const i of [open, seal]) {
+      assert.match(steps[i].env.APP_QA_CACHE_KEY, /secrets\.APP_QA_CACHE_KEY/);
+      assert.ok(!steps[i].env.APP_QA_KEY, 'the cache steps never get the per-call key');
+    }
+    // No `if: always()` or failure() on the seal step: a cache is saved only when everything before it passed.
+    assert.ok(!/always\(\)|failure\(\)/.test(String(steps[seal].if || '')));
+    // The cache restore key has a per-run part (caches are immutable) and a fallback prefix for a changed dependency.
+    const c = steps[cacheStep].with;
+    assert.match(c.key, /github\.run_id/);
+    assert.ok(String(c['restore-keys']).split('\n').filter(Boolean).length >= 2);
+  }
+});
+
+test('app-qa.yml: iOS switches the pods to ccache after prebuild and before pod install; Android builds with the Gradle build cache', () => {
+  const wf = parse(fs.readFileSync(new URL('../.github/workflows/app-qa.yml', import.meta.url), 'utf8'));
+  const native = wf.jobs['ios-app'].steps.find((s) => /pod install/.test(s.run || '')).run;
+  assert.ok(native.indexOf('expo prebuild') < native.indexOf('app-cache.mjs props') && native.indexOf('app-cache.mjs props') < native.indexOf('pod install'));
+  const gradle = wf.jobs['android-app'].steps.find((s) => /gradlew/.test(s.run || '')).run;
+  assert.match(gradle, /--build-cache/);
+  for (const j of ['ios-app', 'android-app']) assert.ok(wf.jobs[j].steps.some((s) => /echo "CCACHE_DIR=\$HOME\/\.ccache-app"/.test(s.run || '')), j + ': the ccache dir is in $HOME, outside the checkout');
 });

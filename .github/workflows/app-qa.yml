@@ -105,12 +105,41 @@ jobs:
         if: contains(inputs.reuse, 'ios')
         run: bash runner/app-js-ios.sh
       # Build output goes to files that are sealed with the results: the public log shows only step outcomes.
+      # Compile cache of the C/C++ pods (React Native's ccache wrappers). It holds the app's compiled code, so it travels only
+      # SEALED (runner/app-cache.mjs, APP_QA_CACHE_KEY): actions/cache sees one encrypted file. Saved only after a green build.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cc
+        if: ${{ !contains(inputs.reuse, 'ios') }}
+        with:
+          path: sealed-cache/ccache-ios.enc
+          key: ccache-ios-${{ hashFiles('app/package-lock.json') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-ios-${{ hashFiles('app/package-lock.json') }}-
+            ccache-ios-
+      - name: Compile cache (install ccache, open the sealed cache)
+        if: ${{ !contains(inputs.reuse, 'ios') }}
+        env:
+          APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
+        run: |
+          command -v ccache >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache > "$RUNNER_TEMP/brew.log" 2>&1 || echo "ccache not installed: cold build"
+          {
+            echo "CCACHE_DIR=$HOME/.ccache-app"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_MAXSIZE=1500M"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_COMPILERCHECK=%compiler% --version"
+            echo "USE_CCACHE=1"
+          } >> "$GITHUB_ENV"
+          node runner/app-cache.mjs open sealed-cache/ccache-ios.enc "$HOME"
+          ccache -z > /dev/null 2>&1 || true
       - name: Native project (expo prebuild + pods)
         if: ${{ !contains(inputs.reuse, 'ios') }}
         working-directory: app
         run: |
           npx expo prebuild --platform ios --no-install > "$RUNNER_TEMP/prebuild.log" 2>&1 || { echo "prebuild failed"; exit 1; }
+          node ../runner/app-cache.mjs props ios/Podfile.properties.json
           cd ios && pod install > "$RUNNER_TEMP/pods.log" 2>&1 || { echo "pod install failed"; exit 1; }
+          grep -E "\[Ccache\]" "$RUNNER_TEMP/pods.log" | head -3 || true
       - name: Build release for the simulator
         if: ${{ !contains(inputs.reuse, 'ios') }}
         working-directory: app/ios
@@ -119,7 +148,16 @@ jobs:
           xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
-          rc=$?; grep -E "BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/xcodebuild.log" | tail -1; exit $rc
+          rc=$?; grep -E "BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/xcodebuild.log" | tail -1
+          # The hit rate goes to the sealed build log; the public log gets only the counts.
+          ccache -s > "$RUNNER_TEMP/ccache.log" 2>&1 || true
+          grep -iE "hit|miss|cache size" "$RUNNER_TEMP/ccache.log" | head -6 || true
+          exit $rc
+      - name: Seal the compile cache for the next run
+        if: ${{ !contains(inputs.reuse, 'ios') }}
+        env:
+          APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
+        run: node runner/app-cache.mjs seal sealed-cache/ccache-ios.enc "$HOME" .ccache-app
       - name: Seal the app for the flow jobs
         env:
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
@@ -272,12 +310,48 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('app/android/gradle/wrapper/gradle-wrapper.properties', 'app/package-lock.json') }}
           restore-keys: gradle-${{ runner.os }}-
+      # Compile caches of the app's own code (Gradle build cache: Kotlin, Java, R8, dex; ccache for the C++ of the native modules).
+      # They hold the app's compiled code, so they travel only SEALED (runner/app-cache.mjs, APP_QA_CACHE_KEY), as in ios-app.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: ${{ !contains(inputs.reuse, 'android') }}
+        with:
+          path: sealed-cache/build-android.enc
+          key: build-android-${{ hashFiles('app/package-lock.json') }}-${{ github.run_id }}
+          restore-keys: |
+            build-android-${{ hashFiles('app/package-lock.json') }}-
+            build-android-
+      - name: Compile cache (install ccache, open the sealed cache)
+        if: ${{ !contains(inputs.reuse, 'android') }}
+        env:
+          APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
+        run: |
+          command -v ccache >/dev/null || sudo apt-get install -y -qq ccache > "$RUNNER_TEMP/apt.log" 2>&1 || echo "ccache not installed: C++ builds cold"
+          {
+            echo "CCACHE_DIR=$HOME/.ccache-app"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_MAXSIZE=1000M"
+            echo "CCACHE_NOHASHDIR=1"
+            echo "CCACHE_COMPILERCHECK=%compiler% --version"
+          } >> "$GITHUB_ENV"
+          node runner/app-cache.mjs open sealed-cache/build-android.enc "$HOME"
+          ccache -z > /dev/null 2>&1 || true
       - name: Build release APK (x86_64 for the emulator)
         if: ${{ !contains(inputs.reuse, 'android') }}
         working-directory: app/android
         run: |
-          ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain > "$RUNNER_TEMP/gradle.log" 2>&1
-          rc=$?; grep -E "BUILD (SUCCESSFUL|FAILED)" "$RUNNER_TEMP/gradle.log" | tail -1; exit $rc
+          ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain --build-cache --profile > "$RUNNER_TEMP/gradle.log" 2>&1
+          rc=$?; grep -E "BUILD (SUCCESSFUL|FAILED)" "$RUNNER_TEMP/gradle.log" | tail -1
+          # Cache statistics go to the sealed build log; the public log gets only the counts.
+          cp build/reports/profile/*.html "$RUNNER_TEMP/gradle-profile.html" 2>/dev/null || true
+          ccache -s > "$RUNNER_TEMP/ccache.log" 2>&1 || true
+          grep -iE "hit|miss|cache size" "$RUNNER_TEMP/ccache.log" | head -6 || true
+          echo "gradle: $(grep -c 'FROM-CACHE' "$RUNNER_TEMP/gradle.log") tasks from the build cache, $(grep -c 'UP-TO-DATE' "$RUNNER_TEMP/gradle.log") up to date, $(grep -cE '^> Task .*[a-zA-Z\]]$' "$RUNNER_TEMP/gradle.log") executed"
+          exit $rc
+      - name: Seal the compile cache for the next run
+        if: ${{ !contains(inputs.reuse, 'android') }}
+        env:
+          APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}
+        run: node runner/app-cache.mjs seal sealed-cache/build-android.enc "$HOME" .ccache-app .gradle/caches/build-cache-1
       - name: Seal the app for the flow jobs
         env:
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
@@ -297,7 +371,7 @@ jobs:
         env:
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
         run: |
-          mkdir -p out/build-android && cp "$RUNNER_TEMP"/*.log out/build-android/ 2>/dev/null || true
+          mkdir -p out/build-android && cp "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.html out/build-android/ 2>/dev/null || true
           node runner/app-seal.mjs out/build-android
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

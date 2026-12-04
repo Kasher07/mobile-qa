@@ -1,0 +1,89 @@
+// Sealed compile cache. The repo is public and the app private, so a compile cache (ccache objects, Gradle build cache: the
+// app's compiled code) is stored only AES-256-GCM sealed with APP_QA_CACHE_KEY, a key that lives on the caller's machine
+// (kit folder, app-qa-cache.key) and in a repo secret; actions/cache only ever sees the sealed file.
+//   seal  <file> <base> <rel>...   tar the existing <base>/<rel> paths, seal them into <file>
+//   open  <file> <base>            unseal <file> and unpack it into <base>; a missing file, no key or a file that does not
+//                                  open (other key, damaged) is a cold start (exit 0), never a failed build
+//   props <Podfile.properties.json>  set "apple.ccacheEnabled": "true" (React Native's ccache wrappers, set after prebuild)
+// Format: 'AQC1' | IV(12) | ciphertext | GCM tag(16): streamed, so a cache of a few hundred MB needs no big buffer.
+// Nothing is unpacked before the tag has been checked.
+import { spawn } from 'node:child_process';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { pathToFileURL } from 'node:url';
+
+const MAGIC = Buffer.from('AQC1');
+const KEY_RE = /^[0-9a-f]{64}$/;
+export const keyFromEnv = (env = process.env) => (KEY_RE.test(env.APP_QA_CACHE_KEY || '') ? Buffer.from(env.APP_QA_CACHE_KEY, 'hex') : null);
+
+const tarProc = (args, cwd, stdio) => {
+  const p = spawn('tar', args, { cwd, stdio });
+  const done = new Promise((ok, fail) => { p.on('error', fail); p.on('close', (c) => (c === 0 ? ok() : fail(new Error('tar ' + args[0] + ' exit ' + c)))); });
+  return { p, done };
+};
+
+/** Seals the existing paths <base>/<rel> into file. Returns the sealed size in bytes (0 when none of the paths exist). */
+export async function sealCache(key, file, base, rels) {
+  const present = rels.filter((r) => fs.existsSync(path.join(base, r)));
+  if (!present.length) return 0;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+  const out = fs.createWriteStream(file);
+  out.write(Buffer.concat([MAGIC, iv]));
+  const t = tarProc(['-czf', '-', ...present], base, ['ignore', 'pipe', 'inherit']);
+  await Promise.all([pipeline(t.p.stdout, c, out, { end: false }), t.done]);
+  await new Promise((ok, fail) => out.end(c.getAuthTag(), (e) => (e ? fail(e) : ok())));
+  return fs.statSync(file).size;
+}
+
+/** Unseals file into base. Returns 'opened', or the reason for a cold start: 'missing', 'bad' (not openable). Throws only on tar/IO errors after a good tag. */
+export async function openCache(key, file, base) {
+  if (!fs.existsSync(file)) return 'missing';
+  const size = fs.statSync(file).size;
+  if (size < MAGIC.length + 12 + 16) return 'bad';
+  const fd = fs.openSync(file, 'r');
+  const head = Buffer.alloc(MAGIC.length + 12); const tag = Buffer.alloc(16);
+  fs.readSync(fd, head, 0, head.length, 0); fs.readSync(fd, tag, 0, 16, size - 16); fs.closeSync(fd);
+  if (!head.subarray(0, MAGIC.length).equals(MAGIC)) return 'bad';
+  const d = createDecipheriv('aes-256-gcm', key, head.subarray(MAGIC.length), { authTagLength: 16 });
+  d.setAuthTag(tag);
+  const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aqc-')), 'cache.tgz');
+  try {
+    try { await pipeline(fs.createReadStream(file, { start: head.length, end: size - 17 }), d, fs.createWriteStream(tmp)); } catch { return 'bad'; }
+    fs.mkdirSync(base, { recursive: true });
+    const t = tarProc(['-xzf', '-'], base, ['pipe', 'inherit', 'inherit']);
+    await Promise.all([pipeline(fs.createReadStream(tmp), t.p.stdin), t.done]);
+    return 'opened';
+  } finally { fs.rmSync(path.dirname(tmp), { recursive: true, force: true }); }
+}
+
+/** Podfile.properties.json after expo prebuild: switches on the ccache wrappers of React Native's pods (the app's app.json stays untouched). */
+export function setCcacheProp(file) {
+  let j = {};
+  try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* prebuild writes none: start one */ }
+  j['apple.ccacheEnabled'] = 'true';
+  fs.writeFileSync(file, JSON.stringify(j, null, 2) + '\n');
+  return j;
+}
+
+async function main(argv) {
+  const [mode, ...a] = argv;
+  if (mode === 'props') { setCcacheProp(a[0]); console.log('apple.ccacheEnabled set in ' + path.basename(a[0])); return 0; }
+  if (!['seal', 'open'].includes(mode)) throw new Error('usage: app-cache.mjs seal <file> <base> <rel>... | open <file> <base> | props <file>');
+  const key = keyFromEnv();
+  if (!key) { console.log('compile cache: no APP_QA_CACHE_KEY, skipped'); return 0; }
+  const t0 = Date.now();
+  if (mode === 'seal') {
+    const n = await sealCache(key, a[0], a[1], a.slice(2));
+    console.log('compile cache sealed: ' + n + ' bytes in ' + Math.round((Date.now() - t0) / 1000) + ' s');
+  } else {
+    const r = await openCache(key, a[0], a[1]);
+    console.log('compile cache ' + (r === 'opened' ? 'opened in ' + Math.round((Date.now() - t0) / 1000) + ' s' : r === 'missing' ? 'not found: cold build' : 'could not be opened (other key or damaged): cold build'));
+  }
+  return 0;
+}
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) main(process.argv.slice(2)).then((c) => process.exit(c), (e) => { console.error(String(e.message || e)); process.exit(1); });

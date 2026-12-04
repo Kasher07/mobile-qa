@@ -52,7 +52,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
+import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
@@ -239,7 +239,11 @@ const gh = (args, o = {}) => execFileSync('gh', args, { env, encoding: 'utf8', s
 // Same, without blocking: the result downloads run side by side.
 const ghAsync = (args) => new Promise((ok, fail) => execFile('gh', args, { env, encoding: 'utf8', maxBuffer: 256 << 20 }, (e, stdout, stderr) => (e ? fail(Object.assign(e, { stderr })) : ok(stdout))));
 // The key goes through stdin, never the command line (other processes and audit logs can read argv).
-const setKey = (hex) => execFileSync('gh', ['secret', 'set', 'APP_QA_KEY', '-R', REPO], { env, input: hex, stdio: ['pipe', 'pipe', 'pipe'] });
+const setSecret = (name, hex) => execFileSync('gh', ['secret', 'set', name, '-R', REPO], { env, input: hex, stdio: ['pipe', 'pipe', 'pipe'] });
+const setKey = (hex) => setSecret('APP_QA_KEY', hex);
+// The long-lived key of the sealed compile caches (cacheKeyHex): the same value every call, so the cache of the last run opens.
+// Without it the workflow builds cold (runner/app-cache.mjs skips), so a failure here is a warning, not an error.
+const setCacheKey = () => { try { setSecret('APP_QA_CACHE_KEY', cacheKeyHex()); } catch (e) { log('WARNING: could not set APP_QA_CACHE_KEY, native builds run without the compile cache: ' + String(e.stderr || e.message).slice(0, 150)); } };
 
 // ---- one call at a time (they share APP_QA_KEY); leftovers of a killed caller are removed first. A background iOS
 // build holds its release only until Codemagic has fetched it (about a minute; longer while Codemagic queues).
@@ -460,6 +464,7 @@ try {
   }
   setKey(key.toString('hex'));
   keySet = true;
+  if (ghPlatforms.length) setCacheKey();
   if (cm) {
     cmBuildId = await cm.start({ ASSET_TAG: tag, APP_ID: appId, APP_QA_KEY: key.toString('hex'), REUSE: reuse.includes('ios') ? 'ios' : '', SHARDS: JSON.stringify(plan.ios), WIDGETS: wplan ? JSON.stringify(wplan) : '' });
     log('ios on Codemagic M2' + (iosBackground ? ' (background)' : '') + ': https://codemagic.io/app/' + cmConf.appId + '/build/' + cmBuildId);

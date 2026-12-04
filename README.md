@@ -249,7 +249,18 @@ shard result mapping, the parallel download and the iOS runner's verdict in `tes
   `~/.gradle/caches/modules-2` + `~/.gradle/wrapper` (key: hash of the wrapper properties and the package-lock), CocoaPods'
   `~/Library/Caches/CocoaPods` (key: hash of `Podfile.lock` when the app has one, else the package-lock), Maestro's zip on Android.
   On iOS the Maestro zip is fetched in the background at the start of the shard instead (the cache restore took 42-107 s).
-- Not done: a sealed (encrypted, like the kept build) compile cache for native builds.
+- Sealed compile cache (native builds only, `runner/app-cache.mjs`): a compile cache holds the app's compiled code, so it is stored
+  only as ONE encrypted file (`sealed-cache/<name>.enc`, AES-256-GCM, streamed) in `actions/cache`, never as a directory
+  (`test/workflows.test.mjs` allows no other compile-cache path). The per-call key (`APP_QA_KEY`) is fresh each call, so a cache
+  sealed in one run could not be opened in the next: a second, long-lived key `app-qa-cache.key` is created once in the kit folder
+  (next to `codemagic.token`, `crypto.randomBytes`, never printed, never an input) and `bin/app-qa.mjs` hands it to the run as the
+  repo secret `APP_QA_CACHE_KEY`, the same way as the per-call key. No key, a missing cache or one that does not open (other key,
+  damaged: nothing is unpacked before the GCM tag has been checked) means a cold build, never a failed one. Restore: unseal + untar
+  before the build; save: only after a green build (the seal step has no `always()`). Keys: `ccache-ios-<hash of package-lock>-<run id>`
+  / `build-android-...` with restore-keys on the hash alone and on the platform alone (a changed dependency starts from the last cache).
+  iOS: ccache (`brew install ccache`) through React Native's wrappers (`apple.ccacheEnabled` is written into `ios/Podfile.properties.json`
+  after `expo prebuild`, the app's `app.json` is not touched); Android: Gradle `--build-cache` (Kotlin, Java, R8, dex) plus ccache for
+  the C++ that React Native's CMake honours. `ccache -s` and the Gradle profile go into the sealed build log (`ccache.log`, `gradle-profile.html`).
 
 ### Home-screen widgets (`--widgets`)
 
