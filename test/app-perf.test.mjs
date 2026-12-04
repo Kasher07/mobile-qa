@@ -85,10 +85,11 @@ test('summarize prints the perf rows of a shard that has them and still reads it
 
 test('the workflow passes perf to the Android shard and app-android.sh keeps it opt-in', () => {
   const root = path.join(import.meta.dirname, '..');
-  const wf = fs.readFileSync(path.join(root, '.github/workflows/app-qa.yml'), 'utf8');
+  // A Windows checkout has CRLF line ends (core.autocrlf): compare the text as it is in git
+  const wf = fs.readFileSync(path.join(root, '.github/workflows/app-qa.yml'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(wf, /perf:\n\s+description:[^\n]*\n\s+default: ''/);
   assert.match(wf, /PERF: \$\{\{ inputs.perf \}\}/);
-  const sh = fs.readFileSync(path.join(root, 'runner/app-android.sh'), 'utf8');
+  const sh = fs.readFileSync(path.join(root, 'runner/app-android.sh'), 'utf8').replace(/\r\n/g, '\n');
   assert.equal((sh.match(/\[ "\$\{PERF:-\}" = 1 \]/g) || []).length, 2);
 });
 
