@@ -4,6 +4,14 @@
 # largest-text flows after switching the simulator's look. SHARDS: JSON list of {flow, pass}. Results in
 # out/ios-light-<flow> / out/ios-dark-<flow>, one folder per flow like the GitHub shards. A shard with pass "widgets" runs
 # the widget step (runner/app-widgets.mjs) after the light flows, before the simulator switches to dark + largest text.
+# Env switches, both off on Codemagic (its behaviour is unchanged):
+#   APP_QA_EACH=1     every flow gets its own Maestro run (own driver start, junit.xml, maestro/, maestro.log, checks.txt in
+#                     out/ios-<pass>-<flow>) instead of one session split afterwards: the GitHub shards (.github/workflows/app-qa.yml)
+#                     pack several flows into one job, and a flow that breaks Maestro must not take the next ones with it.
+#   JUNIT_VERDICT=1   a failed flow is a test result in its junit.xml (read by summarize), not a failed step: exit 0 when every
+#                     flow folder has a junit.xml, else 1 (Maestro itself broke), as runner/app-ios.sh does.
+#   WARM_FILE=<path>  the workflow warmed the simulator's TLS trust in the background: wait for that file (at most 2 min)
+#                     instead of warming here.
 set -uo pipefail
 APP=$(find "$APP_READY" -maxdepth 1 -name "*.app" | head -1)
 [ -n "$APP" ] || { echo "no prepared .app"; exit 1; }
@@ -20,12 +28,26 @@ xcrun simctl bootstatus "$UDID" -b > /dev/null
 xcrun simctl ui "$UDID" appearance light
 # A freshly booted simulator's trust daemon is cold: the app's first HTTPS handshake was cancelled in certificate
 # verification (2026-11-23, -1200). One HTTPS page in Safari warms it.
-xcrun simctl openurl "$UDID" https://www.apple.com > /dev/null 2>&1 || true
-sleep 6
-xcrun simctl terminate "$UDID" com.apple.mobilesafari > /dev/null 2>&1 || true
+if [ -n "${WARM_FILE:-}" ]; then
+  for _ in $(seq 1 60); do [ -f "$WARM_FILE" ] && break; sleep 2; done
+else
+  xcrun simctl openurl "$UDID" https://www.apple.com > /dev/null 2>&1 || true
+  sleep 6
+  xcrun simctl terminate "$UDID" com.apple.mobilesafari > /dev/null 2>&1 || true
+fi
 xcrun simctl install "$UDID" "$APP"
 status=0
+verdict() { if [ -n "${JUNIT_VERDICT:-}" ]; then for d in out/ios-*-*/; do [ -s "${d}junit.xml" ] || { echo "no junit.xml in $d"; exit 1; }; done; exit 0; fi; exit "$1"; }
+run_each() { # $1 = light|dark, $2.. = flow names; one Maestro run per flow, straight into its own result folder
+  local pass="$1"; shift
+  for f in "$@"; do
+    local dir="$PWD/out/ios-$pass-$f"; mkdir -p "$dir"
+    ( cd "$dir" && maestro --device "$UDID" test --format junit --output "$dir/junit.xml" --test-output-dir "$dir/maestro" "$FLOWS/$f.yaml" ) > "$dir/maestro.log" 2>&1 || status=1
+    grep -E "^\[(Passed|Failed)\]" "$dir/maestro.log" | sed -E 's/ \(.*//' || true
+  done
+}
 run_pass() { # $1 = light|dark, $2.. = flow names; one Maestro session, results split per flow afterwards
+  if [ -n "${APP_QA_EACH:-}" ]; then run_each "$@"; return; fi
   local pass="$1"; shift
   local dir="$PWD/out/ios-$pass-session"; mkdir -p "$dir"
   local files=(); for f in "$@"; do files+=("$FLOWS/$f.yaml"); done
@@ -55,4 +77,5 @@ if [ ${#DARK[@]} -gt 0 ]; then
   xcrun simctl terminate "$UDID" "$APP_ID" || true
   run_pass dark "${DARK[@]}"
 fi
-exit $status
+if [ -n "${APP_QA_EACH:-}" ]; then for d in out/ios-*-*/; do cp out/ios-checks.txt "${d}checks.txt"; done; fi
+verdict $status

@@ -40,7 +40,7 @@ export const tarBin = process.platform === 'win32' ? path.join(process.env.Syste
 
 /**
  * Opens every sealed artifact folder in outDir (app-<platform>, build-<platform>, res-<platform>-<pass>-<flow>), each
- * holding one .enc file. Results unpack into outDir/<platform>-<pass>-<flow>; an app artifact goes to onApp(platform,
+ * holding one .enc file. Results unpack into outDir/<platform>-<pass>-<flow> (res-ios-shard-<n>: several of them); an app artifact goes to onApp(platform,
  * tgzPath) (the build kept for JS-only runs).
  */
 export function openArtifacts({ outDir, key, work, onApp, log }) {
@@ -58,7 +58,8 @@ export function openArtifacts({ outDir, key, work, onApp, log }) {
           onApp?.(m[2], tgz);
         } else {
           // Relative paths and cwd keep GNU tar from reading "D:" as a remote host.
-          const target = path.join(outDir, m[2]);
+          // The iOS shards pack several flows: their tarball already holds the <platform>-<pass>-<flow> folders.
+          const target = m[1] === 'res' && /^ios-shard-\d+$/.test(m[2]) ? outDir : path.join(outDir, m[2]);
           fs.mkdirSync(target, { recursive: true });
           fs.writeFileSync(path.join(target, 'r.tgz'), plain);
           execFileSync(unpackTar, ['-xzf', 'r.tgz'], { cwd: target, env: unpackEnv, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -335,3 +336,32 @@ export function transientDownloadError(message) {
 
 /** Seconds to wait before retry n (1-based): 30, 60, 120, 240, 300, 300 (about 17 minutes in all). */
 export const downloadBackoffS = (n) => Math.min(300, 30 * 2 ** (n - 1));
+
+/**
+ * Downloads every name with at most 'concurrency' downloads at once (the 22 artifacts of a full run took minutes one by one).
+ * download(name) does one attempt; a transient error (transientDownloadError) is retried up to 'retries' times with the
+ * backoff above, after cleanup(name) removed what the failed attempt left. Any other error, or a transient one past its retries,
+ * stops handing out new names and is thrown once the running downloads have settled.
+ */
+export async function downloadAll(names, download, { concurrency = 6, retries = 6, cleanup = () => {}, log = () => {}, wait = sleep } = {}) {
+  const queue = [...names];
+  let failure = null;
+  const one = async (name) => {
+    for (let attempt = 0; ; attempt++) {
+      try { await download(name); return; } catch (e) {
+        const msg = String(e?.stderr || e?.message || e);
+        if (attempt >= retries || !transientDownloadError(msg)) throw e;
+        cleanup(name);
+        log('download of ' + name + ' failed (' + msg.split('\n').find((l) => /error|HTTP/i.test(l))?.slice(0, 120) + '); retry ' + (attempt + 1) + '/' + retries + ' in ' + downloadBackoffS(attempt + 1) + ' s');
+        await wait(downloadBackoffS(attempt + 1) * 1000);
+      }
+    }
+  };
+  const worker = async () => {
+    while (!failure && queue.length) {
+      try { await one(queue.shift()); } catch (e) { failure ??= e; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, queue.length)) }, worker));
+  if (failure) throw failure;
+}

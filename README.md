@@ -198,7 +198,15 @@ wasted and nothing queues:
   the json holds `{ "appId", "workflowId" }` (`app-qa-ios` in `codemagic.yaml`), the token file the account's API token.
   Everything a job needs is a build variable, so a new account needs only the app added from this repo and its two files.
   `CODEMAGIC_TOKEN` in the environment is a single-account override (that token with account 1's app id).
-- **GitHub macOS shards** (`--ios-on github`): free on this public repo but ~9 min of Mac setup per flow, so slower.
+- **GitHub macOS shards** (`--ios-on github`): free on this public repo, slower than Codemagic. The flows are packed into at most
+  4 shards (`--ios-shards N`, env `APP_QA_IOS_SHARDS`): GitHub starts only ~4 macOS jobs at once, and a job of its own per flow
+  (~9 min of Mac setup each) ran in three waves (a 10-flow JS-only run: iOS done at minute 41). A shard boots one simulator,
+  installs the app once and runs its flows one after another with `runner/app-ios-seq.sh` (the Codemagic runner; here one Maestro
+  run per flow, so a flow that breaks Maestro cannot take the next ones with it, and a failed flow is a result in its `junit.xml`,
+  not a failed step). The split is balanced by the flow durations of the last GitHub run (`flow-times-<app id>.json` in the kit
+  folder, mean of the last two runs; an even split before that); light, dark and widget flows are packed together. The result
+  folders are unchanged (`<out>/ios-<pass>-<flow>/`, one `ios/<pass>: ok|FAIL <flow>` line each): a shard seals its folders in one
+  artifact `res-ios-shard-<n>`. The flows of one shard share a simulator (app data stays between them, as on Codemagic).
 
 The picking rule (`bin/app-qa-pool.mjs`, run right before the build starts):
 
@@ -229,7 +237,19 @@ file (an unread failure is never overwritten; the next call reports every unread
 only while it still equals what the run was planned against, so a failed run cannot be hidden by a later one. Not done: splitting one `--ios wait` run across two accounts (a second build means a
 second native build, doubling its minutes for a modest time gain, and it cannot be tested without spending minutes).
 
-Self-check: `npm test` (the picker and config loader are pure/fake-API tests in `test/app-qa-pool.test.mjs`).
+Self-check: `npm test` (the picker and config loader are pure/fake-API tests in `test/app-qa-pool.test.mjs`; the shard packing, the
+shard result mapping, the parallel download and the iOS runner's verdict in `test/app-qa-shards.test.mjs`,
+`test/app-qa-shard-results.test.mjs`, `test/app-ios-seq.test.mjs`).
+
+### Where the time goes, and what is cached
+
+- Results are downloaded six at a time (retry on GitHub 5xx / egress throttling unchanged, per artifact).
+- Caches (this repo is public and the app private: only public downloads are cached, never DerivedData, ccache, a Gradle build
+  cache or the app's `node_modules`; `test/workflows.test.mjs` checks every cache path): `~/.npm` (Android and iOS), Gradle's
+  `~/.gradle/caches/modules-2` + `~/.gradle/wrapper` (key: hash of the wrapper properties and the package-lock), CocoaPods'
+  `~/Library/Caches/CocoaPods` (key: hash of `Podfile.lock` when the app has one, else the package-lock), Maestro's zip on Android.
+  On iOS the Maestro zip is fetched in the background at the start of the shard instead (the cache restore took 42-107 s).
+- Not done: a sealed (encrypted, like the kept build) compile cache for native builds.
 
 ### Home-screen widgets (`--widgets`)
 

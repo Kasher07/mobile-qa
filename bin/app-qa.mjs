@@ -7,10 +7,14 @@
 //
 // Usage: node bin/app-qa.mjs --app <expo project dir> [--changed | --flows a,b [--dark a,b]] [--platforms ios,android]
 //        [--ios background|wait] [--ios-on codemagic|codemagic:<n>|github] [--full] [--out DIR] [--app-id <id>] [--keep]
-//        [--widgets all|Name,...] [--perf] [--max-min N]
+//        [--widgets all|Name,...] [--perf] [--max-min N] [--ios-shards N]
 //   --max-min N  (env APP_QA_MAX_MIN) stop this call by itself after N minutes, lock wait included: it cancels its own run, gives the
 //              lock back and exits 2 ("could not check"). A caller that kills the call at its own time limit leaves the run and the
 //              lock behind (PTH 2026-12-03); give N a few minutes less than that limit.
+//   --ios-shards N  (env APP_QA_IOS_SHARDS, default 4) iOS on GitHub: pack the flows into at most N macOS jobs, each booting one
+//              simulator, installing the app once and running its flows one after another (a job of its own per flow paid ~9 min of Mac
+//              setup each, and GitHub starts only ~4 macOS jobs at once). Balanced by the flow durations of the last run (kept in
+//              the kit folder), an even split before that. Codemagic runs every flow in one session and ignores it.
 //   --perf     Android only, off by default: frame times of the flows from `dumpsys gfxinfo` (janky %, p50/p90/p95/p99, slow UI /
 //              draw counts): the whole flow, plus every label the flow asks for with
 //              `- evalScript: ${http.get('http://127.0.0.1:18765/reset?label=x')}` ... `/dump?label=x`. It also puts the
@@ -42,16 +46,17 @@
 // The app (git-tracked + untracked-not-ignored files, so uncommitted work is tested) is packed, encrypted with a fresh
 // AES-256-GCM key (repo secret APP_QA_KEY / a Codemagic build variable) and uploaded as a temporary release asset:
 // nothing readable of the app stays in the public repo. Exit: 0 passed (or nothing to run), 1 a flow failed, 2 error.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { downloadBackoffS, transientDownloadError, callDeadline, cancelledFromOutside, clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
+import { downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
+import { describeGroups, iosGroupsInput, packShards, parseShardCount, readFlowTimes, recordFlowTimes } from './app-qa-shards.mjs';
 import { findShell, mediaHash, nativeFingerprint, shellKey, storeShell } from './app-qa-shell.mjs';
 import { widgetPlan, widgetPlatforms } from './app-qa-widgets.mjs';
 
@@ -62,7 +67,7 @@ const log = makeLog('app-qa');
 const FLOWS_RE = /^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$/;
 
 function parseArgs(argv) {
-  const o = { app: null, platforms: 'ios,android', out: null, appId: null, keep: false, iosRunner: 'macos-26', flows: null, dark: null, changed: false, full: false, iosOn: null, ios: 'background', iosWhen: 'always', unitCovered: null, lang: 'en', planOnly: false, widgets: null, perf: false };
+  const o = { app: null, platforms: 'ios,android', out: null, appId: null, keep: false, iosRunner: 'macos-26', flows: null, dark: null, changed: false, full: false, iosOn: null, ios: 'background', iosWhen: 'always', unitCovered: null, lang: 'en', planOnly: false, widgets: null, perf: false, iosShards: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--app') o.app = argv[++i];
@@ -83,6 +88,7 @@ function parseArgs(argv) {
     else if (a === '--plan-only') o.planOnly = true;
     else if (a === '--widgets') o.widgets = argv[++i];
     else if (a === '--perf') o.perf = true;
+    else if (a === '--ios-shards') o.iosShards = argv[++i];
     else if (a === '--max-min') o.maxMin = argv[++i];
     else throw new Error('unknown option ' + a);
   }
@@ -94,6 +100,7 @@ function parseArgs(argv) {
   if (!/^(risk|always)$/.test(o.iosWhen)) throw new Error('--ios-when must be risk or always');
   if (!/^(vi|en)$/.test(o.lang)) throw new Error('--lang must be vi or en');
   if (o.changed && o.flows) throw new Error('--changed and --flows exclude each other');
+  o.iosShards = parseShardCount(o.iosShards ?? process.env.APP_QA_IOS_SHARDS);
   if (o.maxMin != null && !(Number(o.maxMin) > 0)) throw new Error('--max-min takes a number of minutes');
   if (o.perf && !o.platforms.includes('android')) throw new Error('--perf measures the Android emulator: add android to --platforms');
   if (o.widgets != null && !/^(all|[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*)$/.test(o.widgets)) throw new Error('--widgets takes all or widget names, comma-separated');
@@ -229,6 +236,8 @@ const savesSnapshot = !opts.flows && !opts.dark && !(opts.widgets && !opts.chang
 const token = execFileSync('gh', ['auth', 'token', '--user', ACCOUNT], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const env = { ...process.env, GH_TOKEN: token };
 const gh = (args, o = {}) => execFileSync('gh', args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 << 20, ...o });
+// Same, without blocking: the result downloads run side by side.
+const ghAsync = (args) => new Promise((ok, fail) => execFile('gh', args, { env, encoding: 'utf8', maxBuffer: 256 << 20 }, (e, stdout, stderr) => (e ? fail(Object.assign(e, { stderr })) : ok(stdout))));
 // The key goes through stdin, never the command line (other processes and audit logs can read argv).
 const setKey = (hex) => execFileSync('gh', ['secret', 'set', 'APP_QA_KEY', '-R', REPO], { env, input: hex, stdio: ['pipe', 'pipe', 'pipe'] });
 
@@ -423,19 +432,11 @@ async function waitGithub() {
         }
         try { fs.writeFileSync(path.join(outDir, 'failed.log'), gh(['run', 'view', String(runId), '-R', REPO, '--log-failed'])); } catch { /* none */ }
       }
-      // Each artifact by name, retried while GitHub throttles the download (a finished run is worth waiting ~17 min for, never deleted unread).
+      // Each artifact by name, six at a time, retried while GitHub throttles the download (a finished run is worth waiting ~17 min for, never deleted unread).
       const names = JSON.parse(gh(['api', 'repos/' + REPO + '/actions/runs/' + runId + '/artifacts?per_page=100', '--jq', '[.artifacts[].name]']));
-      for (const name of names) {
-        for (let attempt = 0; ; attempt++) {
-          try { gh(['run', 'download', String(runId), '-R', REPO, '-n', name, '-D', path.join(outDir, name)]); break; } catch (e) {
-            const msg = String(e?.stderr || e?.message || e);
-            if (attempt >= 6 || !transientDownloadError(msg)) throw e;
-            fs.rmSync(path.join(outDir, name), { recursive: true, force: true });
-            log('download of ' + name + ' failed (' + msg.split('\n').find((l) => /error|HTTP/i.test(l))?.slice(0, 120) + '); retry ' + (attempt + 1) + '/6 in ' + downloadBackoffS(attempt + 1) + ' s');
-            await sleep(downloadBackoffS(attempt + 1) * 1000);
-          }
-        }
-      }
+      await downloadAll(names, (name) => ghAsync(['run', 'download', String(runId), '-R', REPO, '-n', name, '-D', path.join(outDir, name)]), {
+        concurrency: 6, log, cleanup: (name) => fs.rmSync(path.join(outDir, name), { recursive: true, force: true }),
+      });
       return;
     }
     if (Date.now() > deadline) throw new Error('timed out after ' + Math.round((Date.now() - started) / 60000) + ' min' + (deadline === deadlineAt ? ' (--max-min)' : ''));
@@ -483,8 +484,13 @@ try {
   }
   if (ghPlatforms.length) {
     dispatched = true;
-    gh(['workflow', 'run', WORKFLOW, '-R', REPO, '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
-      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : []), ...(opts.perf ? ['-f', 'perf=1'] : [])]);
+    // iOS shards: a few jobs that each run several flows. A placeholder keeps the (skipped) matrix non-empty when iOS is not part of the run.
+    const iosPacked = ghPlatforms.includes('ios') ? packShards(plan.ios, opts.iosShards, readFlowTimes(appId, 'ios')) : [];
+    const iosGroups = iosPacked.length ? iosGroupsInput(iosPacked) : [{ id: '0', shards: '[]' }];
+    if (iosPacked.length) log('ios shards (' + iosPacked.length + ' macOS jobs): ' + describeGroups(iosPacked));
+    // MOBILE_QA_REF: run the workflow (and its runner scripts) of another branch, to try a change of this tool before it reaches main.
+    gh(['workflow', 'run', WORKFLOW, '-R', REPO, ...(process.env.MOBILE_QA_REF ? ['--ref', process.env.MOBILE_QA_REF] : []), '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
+      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'ios_groups=' + JSON.stringify(iosGroups), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : []), ...(opts.perf ? ['-f', 'perf=1'] : [])]);
     for (let t = 0; !runId && t < 24; t++) { await sleep(3000); runId = findRun(); }
     if (!runId) throw new Error('run not found');
     log('run ' + rid + ': https://github.com/' + REPO + '/actions/runs/' + runId);
@@ -500,6 +506,8 @@ try {
   openArtifacts({ outDir, key, work, log, onApp: keepShell });
   for (const p of platforms.filter((x) => !(x === 'ios' && iosBackground))) {
     const ok = summarize({ outDir, platform: p, shards: plan[p], log });
+    // The durations balance the next iOS split (only a GitHub run has them: one job per shard, junit.xml per flow).
+    if (p === 'ios' && !cm) recordFlowTimes({ appId, platform: 'ios', outDir, shards: plan.ios });
     // A passing --flows / --widgets run (no snapshot) still exits 0.
     if (!ok) code = 1;
     else if (savesSnapshot && !moveLastPass(appId, p, current, baseHash[p])) log(p + ': last pass not moved (another run changed it meanwhile); the next --changed run covers the difference');
