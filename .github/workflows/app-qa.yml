@@ -64,6 +64,8 @@ env:
   MAESTRO_CLI_NO_ANALYTICS: '1'
   EXPO_NO_TELEMETRY: '1'
   CI: '1'
+  # The app bundle knows it is a QA build (PTH: no guest profile / install report on the real API, mobile/src/lib/qa-run.ts).
+  EXPO_PUBLIC_APP_QA: '1'
 
 jobs:
   ios-app:
