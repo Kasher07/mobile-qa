@@ -69,7 +69,9 @@ test('pending state is kept per run id; the old single file is still read; old e
   assert.deepEqual(readPendingIosAll(APP).map((p) => p.rid), ['r1']);
   assert.equal(readPendingIosAll(APP, Date.now() + 91 * 60000).length, 0);
   const dir = path.join(process.env.APP_QA_CACHE, APP);
-  fs.writeFileSync(path.join(dir, 'pending-ios.json'), JSON.stringify({ at: new Date().toISOString(), files: S2 }));
+  // 1 s ahead: written with Date.now() it could share r1's millisecond, and then "newest first" depended on readdir order
+  // (CI run 47550861997, 2026-12-05). writePendingIos itself never writes a tie.
+  fs.writeFileSync(path.join(dir, 'pending-ios.json'), JSON.stringify({ at: new Date(Date.now() + 1000).toISOString(), files: S2 }));
   assert.equal(readPendingIosAll(APP).length, 2);
   assert.deepEqual(readPendingIos(APP), S2); // newest first
   clearPendingIos(APP);
