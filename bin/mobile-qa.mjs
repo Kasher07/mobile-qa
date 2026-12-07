@@ -380,11 +380,19 @@ export function starvedAction(jobs, pool, poolCount) {
 }
 
 // What counts as an issue (bad) or a remark (notes) for one page. Exported for tests: a broken page must never be "ok".
+// Runner / simulator / session tool failures (xcrun or simctl timing out, Safari or WebDriver session not created, safaridriver) say
+// nothing about the page: they are "could not run" (exit 2), never a page issue (exit 1). A page's own failures (HTTP, overflow, JS) are not here.
+const TOOL_ERROR = /ETIMEDOUT|\bxcrun\b|\bsimctl\b|safaridriver|session not created|could not create (a )?session|no WebDriver session|^webdriver .*(abort|timeout|ECONN|UND_ERR)|system window null|not checked: the job time budget/i;
+export function isToolError(msg) {
+  return TOOL_ERROR.test(String(msg || ''));
+}
+
 export function verdict(p) {
   const pr = p.probe || {};
   const bad = [];
   const notes = [];
-  if (p.error) bad.push('ERROR ' + p.error);
+  const infra = [];
+  if (p.error) (isToolError(p.error) ? infra : bad).push('ERROR ' + p.error);
   if (!p.probe && !p.error) bad.push('not checked (no page probe' + (p.mode ? ', mode ' + p.mode : '') + ')');
   const pr0 = p.probe || {};
   if (pr0.challenge) bad.push('blocked by ' + pr0.challenge + ' bot protection: page not checked (users do not see this; it hits automated browsers on GitHub IPs)');
@@ -419,7 +427,7 @@ export function verdict(p) {
   if ((p.failedRequests || []).length) notes.push(p.failedRequests.length + ' failed requests');
   if ((pr.smallTapTargets || []).length) notes.push(pr.smallTapTargets.length + ' tap targets <24px');
   if (p.segmentsNeeded && p.segmentsNeeded > (p.shots || []).length) notes.push('screens ' + (p.shots || []).length + '/' + p.segmentsNeeded + ' (raise --segments to see the rest)');
-  return { bad, notes };
+  return { bad, notes, infra };
 }
 
 export function iosInfraSummaryLine(res) {
@@ -550,6 +558,7 @@ async function main() {
 
   // summary
   let issues = 0;
+  let couldNotRun = 0;
   const lines = ['# mobile-qa ' + baseId, ''];
   if (opts.iosNotAsked) lines.push('note: flows ran on Android only: iOS was not asked (add --platforms ios,android with --steps to include it).', '');
   if (flows && flows.allowPost.length) lines.push('POST allowed (read-style RPC) on: ' + flows.allowPost.join(', '), '');
@@ -573,9 +582,12 @@ async function main() {
     for (const n of res.notes || []) lines.push('note: ' + n);
     if ((res.notes || []).length) lines.push('');
     for (const p of res.pages || []) {
-      const { bad, notes } = verdict(p);
+      const { bad, notes, infra } = verdict(p);
+      // An iOS run that never got a Safari session has no probe: that is the runner's failure, not an unchecked page.
+      if (infraLine && !p.probe) for (let k = bad.length - 1; k >= 0; k--) if (/^not checked/.test(bad[k])) infra.push(bad.splice(k, 1)[0]);
       issues += bad.length;
-      lines.push('- ' + p.url + ' :: ' + (bad.length ? 'ISSUES: ' + bad.join(' | ') : 'ok') + (notes.length ? ' (' + notes.join(', ') + ')' : ''));
+      couldNotRun += infra.length;
+      lines.push('- ' + p.url + ' :: ' + (infra.length ? 'COULD NOT RUN (runner/simulator problem, not the page): ' + infra.join(' | ') + (bad.length ? ' | ' : '') : '') + (bad.length ? 'ISSUES: ' + bad.join(' | ') : infra.length ? '' : 'ok') + (notes.length ? ' (' + notes.join(', ') + ')' : ''));
       for (const s of p.shots || []) lines.push('  - ' + path.join(dir, s));
     }
     if (res.flowsSkipped) lines.push('note: ' + clean(res.flowsSkipped, 300), '');
@@ -604,7 +616,7 @@ async function main() {
   fs.writeFileSync(path.join(outDir, 'summary.md'), lines.join('\n'));
   console.log(lines.join('\n'));
   log('summary: ' + path.join(outDir, 'summary.md'));
-  return !files.length || failed.length ? 2 : issues ? 1 : 0;
+  return !files.length || failed.length || couldNotRun ? 2 : issues ? 1 : 0;
 }
 
 const sameFile = (a, b) => {

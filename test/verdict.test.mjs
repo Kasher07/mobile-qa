@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { iosInfraSummaryLine, verdict } from '../bin/mobile-qa.mjs';
+import { iosInfraSummaryLine, isToolError, verdict } from '../bin/mobile-qa.mjs';
 
 const probe = (o = {}) => Object.assign({ title: 'x', innerWidth: 412, innerWidthRaw: 412, screenWidth: 412, scale: 1, scrollWidth: 412, scrollHeight: 900,
   overflowX: false, wide: [], smallTapTargets: [], viewportMeta: true, navStatus: 200, href: 'https://a.com/p', textLen: 500, media: 2 }, o);
@@ -59,3 +59,19 @@ test('a page that passed on a retry is ok with a note', () => {
   assert.ok(v.notes.some((n) => /second try/.test(n)));
 });
 test('truncated screens are noted', () => assert.ok(verdict(pg({ segmentsNeeded: 8 })).notes.some((n) => /1\/8/.test(n))));
+test('simulator/session tool errors are could-not-run, not page issues', () => {
+  for (const e of ['Command failed: xcrun simctl io X screenshot: spawnSync xcrun ETIMEDOUT', 'webdriver POST /url: aborted due to timeout', 'Safari session not created', 'no WebDriver session: cookies cannot be set, nothing loaded', 'not checked: the job time budget was used by earlier pages']) {
+    const v = verdict(pg({ error: e, probe: null }));
+    assert.ok(isToolError(e), e);
+    assert.deepEqual(v.bad.filter((b) => /ERROR/.test(b)), [], e);
+    assert.ok(v.infra.length >= 1, e);
+  }
+});
+test('a real page error stays an issue', () => {
+  for (const e of ['unreachable: ENOTFOUND', 'net::ERR_NAME_NOT_RESOLVED']) {
+    const v = verdict(pg({ error: e }));
+    assert.ok(!isToolError(e));
+    assert.deepEqual(v.infra, []);
+    assert.ok(v.bad.some((b) => /ERROR/.test(b)));
+  }
+});
