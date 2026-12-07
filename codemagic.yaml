@@ -67,6 +67,8 @@ workflows:
   # Store build of an Expo app (iOS): the second lane of bin/store-ios.mjs, when GitHub has no xcode-27 runner free. Build
   # variables: ASSET_TAG (store-*), APP_QA_KEY, EXPO_TOKEN, PROFILE. Same recipe as .github/workflows/eas-store-ios.yml; the
   # Codemagic log is private to the account, so the build and submit output is printed only on a failure (last 80 lines).
+  # The local-build dir is $HOME/eas-build, a real path: under /tmp (a symlink to /private/tmp on macOS) expo-widgets wrote
+  # /tmp/... imports that Metro, working in /private/tmp/..., could not resolve (2026-12-08, PthMagazine.tsx).
   eas-store-ios:
     name: EAS local store build (iOS)
     instance_type: mac_mini_m2
@@ -92,7 +94,7 @@ workflows:
         script: |
           cd app
           mkdir -p /tmp/store/out
-          export EAS_NO_VCS=1 EAS_LOCAL_BUILD_WORKINGDIR="$(cd /tmp/store && pwd -P)/eas-build"
+          export EAS_NO_VCS=1 EAS_LOCAL_BUILD_WORKINGDIR="$HOME/eas-build"
           env -u APP_QA_KEY npx --yes eas-cli@latest build --local --platform ios --profile "${PROFILE:-production}" --non-interactive --output /tmp/store/out/app.ipa > /tmp/store/build.log 2>&1 || { tail -80 /tmp/store/build.log; exit 1; }
           grep -E "Build successful" /tmp/store/build.log | tail -1
       - name: Submit to App Store Connect (eas submit)
@@ -135,7 +137,7 @@ workflows:
         script: |
           cd app
           mkdir -p /tmp/store/out
-          export EAS_NO_VCS=1 EAS_LOCAL_BUILD_WORKINGDIR="$(cd /tmp/store && pwd -P)/eas-build"
+          export EAS_NO_VCS=1 EAS_LOCAL_BUILD_WORKINGDIR="$HOME/eas-build"
           env -u APP_QA_KEY npx --yes eas-cli@latest build --local --platform android --profile "${PROFILE:-production}" --non-interactive --output /tmp/store/out/app.aab > /tmp/store/build.log 2>&1 || { tail -80 /tmp/store/build.log; exit 1; }
           grep -E "Build successful" /tmp/store/build.log | tail -1
       - name: Seal the .aab

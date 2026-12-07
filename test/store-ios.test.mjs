@@ -39,6 +39,7 @@ test('codemagic.yaml: eas-store-android builds the .aab and hands back only the 
   assert.deepEqual(wf.artifacts, ['sealed/*.enc']);
   const all = wf.scripts.map((s) => s.script).join('\n');
   assert.match(all, /--platform android/);
+  for (const w of ['eas-store-ios', 'eas-store-android']) assert.match(y.workflows[w].scripts.map((s) => s.script).join('\n'), /EAS_LOCAL_BUILD_WORKINGDIR="\$HOME\/eas-build"/, w + ' builds outside /tmp');
   assert.match(all, /app-seal\.mjs \/tmp\/store\/out store-android/);
   assert.doesNotMatch(all, /eas-cli@latest submit/);
   const ios = y.workflows['eas-store-ios'];

@@ -169,8 +169,9 @@ async function main() {
         if (acts.some((s) => /Fetch and decrypt/.test(s.name) && s.status === 'success')) dropRelease();
         if (['finished', 'failed', 'canceled', 'timeout', 'skipped'].includes(b.status)) {
           result = b.status === 'finished' ? 'ok' : 'failed';
-          for (const s of acts) if (s.status === 'failed' && s.logUrl) {
-            try { fs.writeFileSync(path.join(outDir, 'codemagic-' + s.name.replace(/\W+/g, '-') + '.log'), await (await fetch(s.logUrl)).text()); } catch {}
+          // A script step keeps its log on its subaction (logUrl on the step itself is empty, 2026-12-08), read with the token.
+          for (const s of acts) for (const x of [s, ...(s.subactions || [])]) if (x.status === 'failed' && x.logUrl) {
+            try { fs.writeFileSync(path.join(outDir, 'codemagic-' + s.name.replace(/\W+/g, '-') + '.log'), await (await fetch(x.logUrl, { headers: { 'x-auth-token': conf.token } })).text()); } catch {}
           }
           log('Codemagic: ' + b.status + (result === 'failed' ? ' (step logs in ' + outDir + ')' : ''));
           const product = o.platform === 'android' ? 'app.aab' : 'app.ipa';
