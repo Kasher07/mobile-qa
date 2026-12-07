@@ -27,10 +27,7 @@ workflows:
           RUNNER_TEMP=/tmp/qa SHELL_PLATFORM=ios node runner/app-fetch.mjs
       - name: Boot the simulator early
         script: |
-          UDID=$(xcrun simctl list devices available -j | node -e '
-            const j = JSON.parse(require("fs").readFileSync(0, "utf8")).devices;
-            const rts = Object.keys(j).filter((k) => /iOS/.test(k)).sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-            for (const rt of rts.reverse()) { const d = j[rt].find((x) => /^iPhone \d+( Pro)?$/.test(x.name)) || j[rt].find((x) => /^iPhone/.test(x.name)); if (d) { console.log(d.udid); break; } }')
+          UDID=$(xcrun simctl list devices available -j | node runner/app-ios-device.mjs) || exit 1
           xcrun simctl boot "$UDID" || true
       - name: Install dependencies
         script: cd app && env -u APP_QA_KEY npm ci --no-audit --no-fund --loglevel=error

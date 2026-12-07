@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One shard: boots the newest plain iPhone simulator, installs the prepared release .app and runs one Maestro flow
+# One shard: boots the selected iOS simulator, installs the prepared release .app and runs one Maestro flow
 # (FLOW, name without .yaml) in light mode, or with PASS=dark in dark mode at the largest accessibility text size.
 # Records app size and the iCloud backup exclusion of the app's Bible folder. Results in out/ios-<pass>-<flow>.
 # PASS=widgets: the widget step instead of a flow (runner/app-widgets.mjs).
@@ -11,11 +11,7 @@ APP=$(find "$RUNNER_TEMP/ready" -maxdepth 1 -name "*.app" | head -1)
 [ -n "$APP" ] || { echo "no prepared .app"; exit 1; }
 FILE="$RUNNER_TEMP/ready/.maestro/$FLOW.yaml"; [ "$PASS" = widgets ] || [ -f "$FILE" ] || { echo "no flow $FLOW"; exit 1; }
 du -sk "$APP" | awk '{print "app_kb=" $1}' > "$OUT/checks.txt"
-UDID=$(xcrun simctl list devices available -j | node -e '
-  const j = JSON.parse(require("fs").readFileSync(0, "utf8")).devices;
-  const rts = Object.keys(j).filter((k) => /iOS/.test(k)).sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-  for (const rt of rts.reverse()) { const d = j[rt].find((x) => /^iPhone \d+( Pro)?$/.test(x.name)) || j[rt].find((x) => /^iPhone/.test(x.name)); if (d) { console.log(d.udid); break; } }')
-[ -n "$UDID" ] || { echo "no iPhone simulator"; exit 1; }
+UDID=$(xcrun simctl list devices available -j | node runner/app-ios-device.mjs) || exit 1
 xcrun simctl boot "$UDID" || true
 xcrun simctl bootstatus "$UDID" -b > /dev/null
 xcrun simctl list devices | grep "$UDID" | sed 's/^ */device=/' >> "$OUT/checks.txt"

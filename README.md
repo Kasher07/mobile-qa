@@ -208,6 +208,8 @@ wasted and nothing queues:
   folders are unchanged (`<out>/ios-<pass>-<flow>/`, one `ios/<pass>: ok|FAIL <flow>` line each): a shard seals its folders in one
   artifact `res-ios-shard-<n>`. The flows of one shard share a simulator (app data stays between them, as on Codemagic).
 
+Use `--ios-device ipad` to run the selected native flows on an available iPad simulator. The default `iphone` keeps the usual iPhone selection. Both GitHub and Codemagic search the newest available iOS runtime first and fail if the requested family is missing. The actual model is recorded in the results.
+
 The picking rule (`bin/app-qa-pool.mjs`, run right before the build starts):
 
 1. Ask each account for its builds: `GET /builds?limit=50&skip=<n>` (newest first; each build has `appId`, `status`,

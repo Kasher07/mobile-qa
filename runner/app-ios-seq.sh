@@ -18,11 +18,7 @@ APP=$(find "$APP_READY" -maxdepth 1 -name "*.app" | head -1)
 FLOWS="$APP_READY/.maestro"
 LIGHT=($(node -e 'for (const s of JSON.parse(process.env.SHARDS)) if (s.pass === "light" && /^[A-Za-z0-9._-]+$/.test(s.flow)) console.log(s.flow)')) # macOS bash 3.2 has no mapfile; flow names have no spaces
 DARK=($(node -e 'for (const s of JSON.parse(process.env.SHARDS)) if (s.pass === "dark" && /^[A-Za-z0-9._-]+$/.test(s.flow)) console.log(s.flow)'))
-UDID=$(xcrun simctl list devices available -j | node -e '
-  const j = JSON.parse(require("fs").readFileSync(0, "utf8")).devices;
-  const rts = Object.keys(j).filter((k) => /iOS/.test(k)).sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-  for (const rt of rts.reverse()) { const d = j[rt].find((x) => /^iPhone \d+( Pro)?$/.test(x.name)) || j[rt].find((x) => /^iPhone/.test(x.name)); if (d) { console.log(d.udid); break; } }')
-[ -n "$UDID" ] || { echo "no iPhone simulator"; exit 1; }
+UDID=$(xcrun simctl list devices available -j | node runner/app-ios-device.mjs) || exit 1
 xcrun simctl boot "$UDID" || true
 xcrun simctl bootstatus "$UDID" -b > /dev/null
 xcrun simctl ui "$UDID" appearance light

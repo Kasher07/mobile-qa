@@ -38,8 +38,8 @@ export function packShards(shards, n, times = {}) {
   return groups.filter((g) => g.items.length).map((g) => g.items.sort((a, b) => a.i - b.i).map((x) => x.s));
 }
 
-/** The workflow's ios_groups input: [{id, shards}], shards being the JSON text of the group's list (a matrix cell holds a string). */
-export const iosGroupsInput = (groups) => groups.map((g, i) => ({ id: String(i + 1), shards: JSON.stringify(g) }));
+/** The workflow's ios_groups input: [{id, shards, device?}], shards being the JSON text of the group's list (a matrix cell holds a string). */
+export const iosGroupsInput = (groups, device = 'iphone') => groups.map((g, i) => ({ id: String(i + 1), shards: JSON.stringify(g), ...(device === 'iphone' ? {} : { device }) }));
 
 /** One line for the log: "1: a, dark b | 2: ...". */
 export const describeGroups = (groups) => groups.map((g, i) => (i + 1) + ': ' + g.map((s) => (s.pass === 'light' ? '' : s.pass + ' ') + s.flow).join(', ')).join(' | ');

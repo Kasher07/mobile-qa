@@ -7,7 +7,7 @@
 //
 // Usage: node bin/app-qa.mjs --app <expo project dir> [--changed | --flows a,b [--dark a,b]] [--platforms ios,android]
 //        [--ios background|wait] [--ios-on codemagic|codemagic:<n>|github] [--full] [--out DIR] [--app-id <id>] [--keep]
-//        [--widgets all|Name,...] [--perf] [--max-min N] [--ios-shards N]
+//        [--widgets all|Name,...] [--perf] [--max-min N] [--ios-shards N] [--ios-device iphone|ipad]
 //   --max-min N  (env APP_QA_MAX_MIN) stop this call by itself after N minutes, lock wait included: it cancels its own run, gives the
 //              lock back and exits 2 ("could not check"). A caller that kills the call at its own time limit leaves the run and the
 //              lock behind (PTH 2026-12-03); give N a few minutes less than that limit.
@@ -56,6 +56,7 @@ import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStal
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
+import { checkIosDevice } from '../runner/app-ios-device.mjs';
 import { describeGroups, iosGroupsInput, packShards, parseShardCount, readFlowTimes, recordFlowTimes } from './app-qa-shards.mjs';
 import { findShell, mediaHash, nativeFingerprint, shellKey, storeShell } from './app-qa-shell.mjs';
 import { widgetPlan, widgetPlatforms } from './app-qa-widgets.mjs';
@@ -67,7 +68,7 @@ const log = makeLog('app-qa');
 const FLOWS_RE = /^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$/;
 
 function parseArgs(argv) {
-  const o = { app: null, platforms: 'ios,android', out: null, appId: null, keep: false, iosRunner: 'macos-26', flows: null, dark: null, changed: false, full: false, iosOn: null, ios: 'background', iosWhen: 'always', unitCovered: null, lang: 'en', planOnly: false, widgets: null, perf: false, iosShards: null };
+  const o = { app: null, platforms: 'ios,android', out: null, appId: null, keep: false, iosRunner: 'macos-26', flows: null, dark: null, changed: false, full: false, iosOn: null, ios: 'background', iosWhen: 'always', unitCovered: null, lang: 'en', planOnly: false, widgets: null, perf: false, iosShards: null, iosDevice: 'iphone' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--app') o.app = argv[++i];
@@ -88,6 +89,7 @@ function parseArgs(argv) {
     else if (a === '--plan-only') o.planOnly = true;
     else if (a === '--widgets') o.widgets = argv[++i];
     else if (a === '--perf') o.perf = true;
+    else if (a === '--ios-device') o.iosDevice = checkIosDevice(argv[++i]);
     else if (a === '--ios-shards') o.iosShards = argv[++i];
     else if (a === '--max-min') o.maxMin = argv[++i];
     else throw new Error('unknown option ' + a);
@@ -183,7 +185,7 @@ for (const p of opts.platforms.split(',')) {
     decided.skipped.push(...split.skipped);
     if (p === 'ios' && plan.ios.length) {
       const risk = iosRisk(flowMap, changes, appDir, opts.lang);
-      decided.iosWhy = opts.iosWhen === 'risk' && opts.ios === 'background' ? risk : opts.lang === 'vi' ? 'bước đẩy/phát hành' : 'land/release step';
+      decided.iosWhy = opts.iosWhen === 'risk' && opts.ios === 'background' ? risk : opts.lang === 'vi' ? 'bÆ°á»›c Ä‘áº©y/phÃ¡t hÃ nh' : 'land/release step';
       if (opts.iosWhen === 'risk' && opts.ios === 'background' && !risk) { decided.deferred = plan.ios; plan.ios = []; }
     }
     log(p + ': ' + (plan[p].length ? plan[p].map((s) => (s.pass === 'dark' ? 'dark ' : '') + s.flow).join(', ') : 'nothing to run') + ' (' + sel.why.slice(0, 300) + ')');
@@ -466,7 +468,7 @@ try {
   keySet = true;
   if (ghPlatforms.length) setCacheKey();
   if (cm) {
-    cmBuildId = await cm.start({ ASSET_TAG: tag, APP_ID: appId, APP_QA_KEY: key.toString('hex'), REUSE: reuse.includes('ios') ? 'ios' : '', SHARDS: JSON.stringify(plan.ios), WIDGETS: wplan ? JSON.stringify(wplan) : '' });
+    cmBuildId = await cm.start({ IOS_DEVICE: opts.iosDevice, ASSET_TAG: tag, APP_ID: appId, APP_QA_KEY: key.toString('hex'), REUSE: reuse.includes('ios') ? 'ios' : '', SHARDS: JSON.stringify(plan.ios), WIDGETS: wplan ? JSON.stringify(wplan) : '' });
     log('ios on Codemagic M2' + (iosBackground ? ' (background)' : '') + ': https://codemagic.io/app/' + cmConf.appId + '/build/' + cmBuildId);
     if (iosBackground) {
       // The detached process owns the iOS half from here: results, kept build, release deletion, the iOS snapshot.
@@ -491,7 +493,7 @@ try {
     dispatched = true;
     // iOS shards: a few jobs that each run several flows. A placeholder keeps the (skipped) matrix non-empty when iOS is not part of the run.
     const iosPacked = ghPlatforms.includes('ios') ? packShards(plan.ios, opts.iosShards, readFlowTimes(appId, 'ios')) : [];
-    const iosGroups = iosPacked.length ? iosGroupsInput(iosPacked) : [{ id: '0', shards: '[]' }];
+    const iosGroups = iosPacked.length ? iosGroupsInput(iosPacked, opts.iosDevice) : [{ id: '0', shards: '[]' }];
     if (iosPacked.length) log('ios shards (' + iosPacked.length + ' macOS jobs): ' + describeGroups(iosPacked));
     // MOBILE_QA_REF: run the workflow (and its runner scripts) of another branch, to try a change of this tool before it reaches main.
     gh(['workflow', 'run', WORKFLOW, '-R', REPO, ...(process.env.MOBILE_QA_REF ? ['--ref', process.env.MOBILE_QA_REF] : []), '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
