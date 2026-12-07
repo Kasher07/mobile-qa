@@ -387,6 +387,13 @@ export function isToolError(msg) {
   return TOOL_ERROR.test(String(msg || ''));
 }
 
+// A real page issue wins (never hidden behind "could not run"); 2 only when nothing real was found and something could not run.
+export function exitCode({ results, failedRuns, issues, couldNotRun }) {
+  if (!results) return 2;
+  if (issues) return 1;
+  return failedRuns || couldNotRun ? 2 : 0;
+}
+
 export function verdict(p) {
   const pr = p.probe || {};
   const bad = [];
@@ -616,7 +623,7 @@ async function main() {
   fs.writeFileSync(path.join(outDir, 'summary.md'), lines.join('\n'));
   console.log(lines.join('\n'));
   log('summary: ' + path.join(outDir, 'summary.md'));
-  return !files.length || failed.length || couldNotRun ? 2 : issues ? 1 : 0;
+  return exitCode({ results: files.length, failedRuns: failed.length, issues, couldNotRun });
 }
 
 const sameFile = (a, b) => {

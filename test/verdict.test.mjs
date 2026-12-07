@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { iosInfraSummaryLine, isToolError, verdict } from '../bin/mobile-qa.mjs';
+import { exitCode, iosInfraSummaryLine, isToolError, verdict } from '../bin/mobile-qa.mjs';
 
 const probe = (o = {}) => Object.assign({ title: 'x', innerWidth: 412, innerWidthRaw: 412, screenWidth: 412, scale: 1, scrollWidth: 412, scrollHeight: 900,
   overflowX: false, wide: [], smallTapTargets: [], viewportMeta: true, navStatus: 200, href: 'https://a.com/p', textLen: 500, media: 2 }, o);
@@ -74,4 +74,12 @@ test('a real page error stays an issue', () => {
     assert.deepEqual(v.infra, []);
     assert.ok(v.bad.some((b) => /ERROR/.test(b)));
   }
+});
+test('exit code: a real page issue wins over a tool error', () => {
+  assert.equal(exitCode({ results: 2, failedRuns: 0, issues: 1, couldNotRun: 1 }), 1);
+  assert.equal(exitCode({ results: 2, failedRuns: 1, issues: 1, couldNotRun: 0 }), 1);
+  assert.equal(exitCode({ results: 2, failedRuns: 0, issues: 0, couldNotRun: 1 }), 2);
+  assert.equal(exitCode({ results: 2, failedRuns: 1, issues: 0, couldNotRun: 0 }), 2);
+  assert.equal(exitCode({ results: 0, failedRuns: 0, issues: 0, couldNotRun: 0 }), 2);
+  assert.equal(exitCode({ results: 2, failedRuns: 0, issues: 0, couldNotRun: 0 }), 0);
 });
