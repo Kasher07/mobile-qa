@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// Store build of an Expo app for iOS without EAS's cloud builders (for when the EAS free plan's iOS builds run out):
+// Store build of an Expo app for iOS (or Android, --platform android) without EAS's cloud builders (for when the EAS free
+// plan's builds run out):
 // "eas build --local" + "eas submit" on a hosted Mac, signed with the credentials stored on EAS and uploaded to App Store
 // Connect (TestFlight) with the App Store Connect key stored on EAS.
 //
-//   EXPO_TOKEN=... node bin/store-ios.mjs --app <expo project dir> [--profile production] [--lane auto|github|codemagic]
+//   EXPO_TOKEN=... node bin/store-ios.mjs --app <expo project dir> [--platform ios|android] [--profile production] [--lane auto|github|codemagic]
 //                                         [--github-queue-min 15] [--xcode 27.1] [--out DIR]
 //
 // Lanes: GitHub Actions (workflow eas-store-ios on the xcode-27 image, free on this public repo, but the preview image can
-// queue) and Codemagic (workflow eas-store-ios, Mac mini M2, free 500 min/month; the account of the kit folder, see README).
+// queue) and Codemagic (workflow eas-store-ios, Mac mini M2, free 500 min/month; of the accounts in the kit folder (README),
+// the one with the most free minutes left). Android runs only on Codemagic (workflow eas-store-android): it is built, not
+// submitted; the signed .aab comes back sealed and lands as <out>/app.aab, for the app's own Play upload.
 // auto: GitHub first; a job no runner picked up within --github-queue-min minutes is cancelled and Codemagic takes over.
 // The app (git-tracked + untracked-not-ignored files) travels encrypted (AES-256-GCM, a fresh key per call) as a temporary
 // release asset "store-<time>", deleted once the build has fetched it; the GitHub repo secrets STORE_KEY and EXPO_TOKEN
@@ -25,10 +28,11 @@ const ACCOUNT = process.env.MOBILE_QA_ACCOUNT || 'Kasher07';
 const log = makeLog('store-ios');
 
 export function parseArgs(argv) {
-  const o = { app: null, profile: 'production', lane: 'auto', githubQueueMin: 15, xcode: '27.1', out: null };
+  const o = { app: null, platform: 'ios', profile: 'production', lane: 'auto', githubQueueMin: 15, xcode: '27.1', out: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--app') o.app = argv[++i];
+    else if (a === '--platform') o.platform = argv[++i];
     else if (a === '--profile') o.profile = argv[++i];
     else if (a === '--lane') o.lane = argv[++i];
     else if (a === '--github-queue-min') o.githubQueueMin = Number(argv[++i]);
@@ -38,6 +42,8 @@ export function parseArgs(argv) {
   }
   if (!o.app) throw new Error('--app <expo project dir> is required');
   if (!/^(auto|github|codemagic)$/.test(o.lane)) throw new Error('--lane must be auto, github or codemagic');
+  if (!/^(ios|android)$/.test(o.platform)) throw new Error('--platform must be ios or android');
+  if (o.platform === 'android' && o.lane === 'github') throw new Error('Android store builds run only on Codemagic (--lane codemagic or auto)');
   if (!/^[a-z0-9-]+$/.test(o.profile)) throw new Error('bad --profile');
   if (!/^\d+(\.\d+){0,2}$/.test(o.xcode)) throw new Error('bad --xcode');
   if (!(o.githubQueueMin > 0)) throw new Error('--github-queue-min must be a positive number');
@@ -51,6 +57,22 @@ export function codemagicMinutesLeft(user) {
   const limit = u?.freeLimit?.buildTime;
   if (!Number.isFinite(used) || !Number.isFinite(limit)) return null;
   return Math.floor((limit - used) / 60);
+}
+
+/**
+ * The Codemagic account with the most free minutes left (minutesOf(conf) answers a number, or null when the answer has no
+ * usage). An account whose answer failed or had no usage is used only when no account answered a number. Returns
+ * { conf, left } or null when there is no account.
+ */
+export async function pickCodemagicAccount(confs, minutesOf, log = () => {}) {
+  let best = null;
+  for (const conf of confs) {
+    let left = null;
+    try { left = await minutesOf(conf); } catch (e) { log('Codemagic ' + conf.label + ': ' + String(e.message).slice(0, 120)); continue; }
+    log('Codemagic ' + conf.label + ': ' + (left ?? '?') + ' free minutes left');
+    if (!best || (left != null && (best.left == null || left > best.left))) best = { conf, left };
+  }
+  return best;
 }
 
 async function main() {
@@ -78,7 +100,7 @@ async function main() {
   const secrets = [];
   let result = 'error';
   try {
-    let lane = o.lane === 'codemagic' ? 'codemagic' : 'github';
+    let lane = o.lane === 'codemagic' || o.platform === 'android' ? 'codemagic' : 'github';
     if (lane === 'github') {
       gh(['secret', 'set', 'STORE_KEY', '-R', REPO], key.toString('hex')); secrets.push('STORE_KEY');
       gh(['secret', 'set', 'EXPO_TOKEN', '-R', REPO], expo); secrets.push('EXPO_TOKEN');
@@ -123,11 +145,11 @@ async function main() {
       }
     }
     if (lane === 'codemagic') {
-      const conf = codemagicConfigs()[0];
-      if (!conf) throw new Error('no Codemagic account configured (README: App QA, codemagic.json + codemagic.token)');
-      const cm = codemagic({ ...conf, workflowId: 'eas-store-ios' }, log);
-      const left = codemagicMinutesLeft((await cm.api('GET', '/user')).user);
-      log('Codemagic ' + conf.label + ': ' + (left ?? '?') + ' free minutes left');
+      const picked = await pickCodemagicAccount(codemagicConfigs(), async (c) => codemagicMinutesLeft((await codemagic(c, log).api('GET', '/user')).user), log);
+      if (!picked) throw new Error('no Codemagic account configured (README: App QA, codemagic.json + codemagic.token)');
+      const { conf, left } = picked;
+      const cm = codemagic({ ...conf, workflowId: o.platform === 'android' ? 'eas-store-android' : 'eas-store-ios' }, log);
+      log('Codemagic ' + conf.label + ' builds');
       if (left != null && left < 90) throw new Error('Codemagic has ' + left + ' free minutes left, a store build may need 90');
       const id = await cm.start({ ASSET_TAG: tag, APP_QA_KEY: key.toString('hex'), EXPO_TOKEN: expo, PROFILE: o.profile });
       log('Codemagic build https://codemagic.io/app/' + conf.appId + '/build/' + id);
@@ -147,6 +169,19 @@ async function main() {
             try { fs.writeFileSync(path.join(outDir, 'codemagic-' + s.name.replace(/\W+/g, '-') + '.log'), await (await fetch(s.logUrl)).text()); } catch {}
           }
           log('Codemagic: ' + b.status + (result === 'failed' ? ' (step logs in ' + outDir + ')' : ''));
+          if (result === 'ok' && o.platform === 'android') {
+            const art = (b.artefacts || []).find((x) => /\.enc$/.test(x.name));
+            try {
+              if (!art) throw new Error('no sealed .aab among the artefacts');
+              const r = await fetch(art.url, { headers: { 'x-auth-token': conf.token } });
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              fs.writeFileSync(path.join(work, 'aab.enc'), Buffer.from(await r.arrayBuffer()));
+              execFileSync(process.execPath, [path.join(import.meta.dirname, '..', 'runner', 'app-crypt.mjs'), 'open', path.join(work, 'aab.enc'), path.join(work, 'aab.tgz')], { env: { ...process.env, APP_QA_KEY: key.toString('hex') }, stdio: 'ignore' });
+              execFileSync(tarBin, ['-xzf', path.join(work, 'aab.tgz'), '-C', outDir]);
+              if (!fs.existsSync(path.join(outDir, 'app.aab'))) throw new Error('app.aab missing in the sealed result');
+              log('aab: ' + path.join(outDir, 'app.aab'));
+            } catch (e) { result = 'failed'; log('the .aab did not come back: ' + e.message); }
+          }
           break;
         }
       }
@@ -156,7 +191,7 @@ async function main() {
     for (const s of secrets) { try { gh(['secret', 'delete', s, '-R', REPO]); } catch { log('WARNING: could not delete secret ' + s); } }
     fs.rmSync(work, { recursive: true, force: true });
   }
-  log(result === 'ok' ? 'built and submitted to App Store Connect (TestFlight)' : 'store build failed');
+  log(result === 'ok' ? (o.platform === 'android' ? 'built and signed: ' + path.join(outDir, 'app.aab') : 'built and submitted to App Store Connect (TestFlight)') : 'store build failed');
   process.exitCode = result === 'ok' ? 0 : 1;
 }
 

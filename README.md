@@ -178,7 +178,11 @@ EXPO_TOKEN=... node bin/store-ios.mjs --app <expo project dir> [--profile produc
 - **GitHub** (workflow `eas-store-ios`, runner `xcode-27`): free on this public repo; the log shows only step outcomes, the
   build and submit logs come back sealed into `--out`. The xcode-27 image is a preview and can queue: with `--lane auto` a
   job no runner picked up within `--github-queue-min` (15) minutes is cancelled and **Codemagic** (workflow `eas-store-ios` in
-  `codemagic.yaml`, Xcode 27.2, the first account of the kit folder) builds instead, if it has 90 free minutes left.
+  `codemagic.yaml`, Xcode 27.2; of the accounts in the kit folder, the one with the most free minutes left) builds instead, if
+  it has 90 free minutes left.
+- **Android** (`--platform android`, 2026-12-08): Codemagic only, workflow `eas-store-android` (Mac mini M2, Java 17). It builds
+  and signs the .aab with the keystore stored on EAS but does not submit: the .aab comes back sealed and lands as
+  `<out>/app.aab`; upload it to Play with the app's own tool.
 - **Xcode must match EAS's image** (`--xcode`, default 27.1 = `macos-tahoe-26.6-xcode-27.1` on 2026-11-30). Expo SDK 58 does not
   build with Xcode 26.x (expo-modules-jsi: "sending 'slot' risks causing data races"); `macos-26`/`macos-15-intel` have only 26.x.
 - Found on the first runs (2026-11-30): the default local-build dir under `/var/folders` breaks expo-widgets (Metro resolves

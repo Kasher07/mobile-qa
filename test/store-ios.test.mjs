@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { codemagicMinutesLeft, parseArgs } from '../bin/store-ios.mjs';
+import fs from 'node:fs';
+import { parse } from 'yaml';
+import { codemagicMinutesLeft, parseArgs, pickCodemagicAccount } from '../bin/store-ios.mjs';
 
 test('store-ios options: defaults, lanes and bad values', () => {
   const o = parseArgs(['--app', 'x']);
@@ -10,6 +12,32 @@ test('store-ios options: defaults, lanes and bad values', () => {
   assert.throws(() => parseArgs(['--app', 'x', '--lane', 'eas']), /--lane/);
   assert.throws(() => parseArgs(['--app', 'x', '--xcode', '27; rm']), /--xcode/);
   assert.throws(() => parseArgs(['--app', 'x', '--github-queue-min', '0']), /positive/);
+  assert.equal(parseArgs(['--app', 'x']).platform, 'ios');
+  assert.equal(parseArgs(['--app', 'x', '--platform', 'android']).platform, 'android');
+  assert.throws(() => parseArgs(['--app', 'x', '--platform', 'web']), /--platform/);
+  assert.throws(() => parseArgs(['--app', 'x', '--platform', 'android', '--lane', 'github']), /only on Codemagic/);
+});
+
+test('the Codemagic account with the most free minutes builds; one that cannot answer is skipped', async () => {
+  const confs = [{ label: '#1' }, { label: '#2' }, { label: '#3' }];
+  const mins = { '#1': 27, '#2': 500 };
+  const pick = await pickCodemagicAccount(confs, async (c) => { if (c.label === '#3') throw new Error('HTTP 401'); return mins[c.label]; });
+  assert.equal(pick.conf.label, '#2'); assert.equal(pick.left, 500);
+  const unknown = await pickCodemagicAccount([{ label: '#1' }, { label: '#2' }], async (c) => (c.label === '#1' ? null : 12));
+  assert.equal(unknown.conf.label, '#2');
+  assert.equal((await pickCodemagicAccount([{ label: '#1' }], async () => null)).conf.label, '#1');
+  assert.equal(await pickCodemagicAccount([], async () => 1), null);
+});
+
+test('codemagic.yaml: eas-store-android builds the .aab and hands back only the sealed file', () => {
+  const y = parse(fs.readFileSync(new URL('../codemagic.yaml', import.meta.url), 'utf8'));
+  const wf = y.workflows['eas-store-android'];
+  assert.ok(wf, 'no eas-store-android workflow');
+  assert.deepEqual(wf.artifacts, ['sealed/*.enc']);
+  const all = wf.scripts.map((s) => s.script).join('\n');
+  assert.match(all, /--platform android/);
+  assert.match(all, /app-seal\.mjs \/tmp\/store\/out store-android/);
+  assert.doesNotMatch(all, /eas-cli@latest submit/);
 });
 
 test('Codemagic minutes left come from the free M2 seconds of the period', () => {
