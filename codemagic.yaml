@@ -91,16 +91,23 @@ workflows:
       - name: Build the signed .ipa (eas build --local)
         script: |
           cd app
+          mkdir -p /tmp/store/out
           export EAS_NO_VCS=1 EAS_LOCAL_BUILD_WORKINGDIR="$(cd /tmp/store && pwd -P)/eas-build"
-          env -u APP_QA_KEY npx --yes eas-cli@latest build --local --platform ios --profile "${PROFILE:-production}" --non-interactive --output /tmp/store/app.ipa > /tmp/store/build.log 2>&1 || { tail -80 /tmp/store/build.log; exit 1; }
+          env -u APP_QA_KEY npx --yes eas-cli@latest build --local --platform ios --profile "${PROFILE:-production}" --non-interactive --output /tmp/store/out/app.ipa > /tmp/store/build.log 2>&1 || { tail -80 /tmp/store/build.log; exit 1; }
           grep -E "Build successful" /tmp/store/build.log | tail -1
       - name: Submit to App Store Connect (eas submit)
         script: |
+          if [ "${NO_SUBMIT:-}" = 1 ]; then echo "NO_SUBMIT=1: the sealed .ipa goes back to the client"; exit 0; fi
           cd app
-          EAS_NO_VCS=1 env -u APP_QA_KEY npx --yes eas-cli@latest submit --platform ios --profile "${PROFILE:-production}" --path /tmp/store/app.ipa --non-interactive > /tmp/store/submit.log 2>&1 || { tail -80 /tmp/store/submit.log; exit 1; }
+          EAS_NO_VCS=1 env -u APP_QA_KEY npx --yes eas-cli@latest submit --platform ios --profile "${PROFILE:-production}" --path /tmp/store/out/app.ipa --non-interactive > /tmp/store/submit.log 2>&1 || { tail -80 /tmp/store/submit.log; exit 1; }
           tail -5 /tmp/store/submit.log
+      - name: Seal the .ipa (NO_SUBMIT=1 only)
+        script: |
+          if [ "${NO_SUBMIT:-}" = 1 ]; then RUNNER_TEMP=/tmp/store node runner/app-seal.mjs /tmp/store/out store-ios; fi
       - name: Remove the app
         script: rm -rf app /tmp/store
+    artifacts:
+      - sealed/*.enc
 
   # Store build of an Expo app (Android): bin/store-ios.mjs --platform android. Build variables as eas-store-ios. Builds and
   # signs the .aab with the keystore stored on EAS (eas build --local); no submit: the .aab comes back sealed with APP_QA_KEY

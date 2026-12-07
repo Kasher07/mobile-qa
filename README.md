@@ -183,6 +183,8 @@ EXPO_TOKEN=... node bin/store-ios.mjs --app <expo project dir> [--profile produc
 - **Android** (`--platform android`, 2026-12-08): Codemagic only, workflow `eas-store-android` (Mac mini M2, Java 17). It builds
   and signs the .aab with the keystore stored on EAS but does not submit: the .aab comes back sealed and lands as
   `<out>/app.aab`; upload it to Play with the app's own tool.
+- **iOS `--no-submit`** (Codemagic only): skips `eas submit` (its queue on Expo's servers took 75-85 min on 2026-12-01, paid in
+  Codemagic minutes); the signed .ipa comes back sealed as `<out>/app.ipa` for an App Store Connect upload of the app's own.
 - **Xcode must match EAS's image** (`--xcode`, default 27.1 = `macos-tahoe-26.6-xcode-27.1` on 2026-11-30). Expo SDK 58 does not
   build with Xcode 26.x (expo-modules-jsi: "sending 'slot' risks causing data races"); `macos-26`/`macos-15-intel` have only 26.x.
 - Found on the first runs (2026-11-30): the default local-build dir under `/var/folders` breaks expo-widgets (Metro resolves

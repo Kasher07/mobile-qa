@@ -16,6 +16,9 @@ test('store-ios options: defaults, lanes and bad values', () => {
   assert.equal(parseArgs(['--app', 'x', '--platform', 'android']).platform, 'android');
   assert.throws(() => parseArgs(['--app', 'x', '--platform', 'web']), /--platform/);
   assert.throws(() => parseArgs(['--app', 'x', '--platform', 'android', '--lane', 'github']), /only on Codemagic/);
+  assert.equal(parseArgs(['--app', 'x']).submit, true);
+  assert.equal(parseArgs(['--app', 'x', '--no-submit']).submit, false);
+  assert.throws(() => parseArgs(['--app', 'x', '--no-submit', '--lane', 'github']), /only on Codemagic/);
 });
 
 test('the Codemagic account with the most free minutes builds; one that cannot answer is skipped', async () => {
@@ -38,6 +41,11 @@ test('codemagic.yaml: eas-store-android builds the .aab and hands back only the 
   assert.match(all, /--platform android/);
   assert.match(all, /app-seal\.mjs \/tmp\/store\/out store-android/);
   assert.doesNotMatch(all, /eas-cli@latest submit/);
+  const ios = y.workflows['eas-store-ios'];
+  assert.deepEqual(ios.artifacts, ['sealed/*.enc']);
+  const iosAll = ios.scripts.map((s) => s.script).join('\n');
+  assert.match(iosAll, /NO_SUBMIT:-\}" = 1 \]; then echo/);
+  assert.match(iosAll, /NO_SUBMIT:-\}" = 1 \]; then RUNNER_TEMP=\/tmp\/store node runner\/app-seal\.mjs \/tmp\/store\/out store-ios/);
 });
 
 test('Codemagic minutes left come from the free M2 seconds of the period', () => {
