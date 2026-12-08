@@ -81,7 +81,7 @@ export function openArtifacts({ outDir, key, work, onApp, log }) {
  * else in outDir is left alone. Returns the removed names.
  */
 export function clearStaleResults(outDir) {
-  const owned = /^(?:(?:android|ios)(?:-(?:light|dark|widgets)-.+)?|(?:app|build|res)-.+|timings\.txt|failed\.log|ios-background\.log)$/;
+  const owned = /^(?:(?:android|ios)(?:-(?:light|dark|widgets)-.+)?|(?:app|build|res)-.+|timings\.txt|failed\.log|job-logs|ios-background\.log)$/;
   const removed = [];
   for (const name of fs.existsSync(outDir) ? fs.readdirSync(outDir) : []) {
     if (!owned.test(name)) continue;
@@ -122,6 +122,65 @@ export function cancelledFromOutside(view) {
 export function callDeadline(startedMs, maxMin) {
   const n = Number(maxMin);
   return Number.isFinite(n) && n > 0 ? startedMs + n * 60000 : Infinity;
+}
+
+// ---- GitHub runner allocation (2026-12-08, three iOS runs: a hosted macOS job that gets no runner is cancelled by GITHUB after
+// about 15 minutes, "The job was not acquired by Runner of type hosted even after multiple attempts": run 2 lost all four shards,
+// run 3 shard 2. Nothing in this tool cancelled them: a second call waits for the lock and only ever cancels its own run.)
+
+/** The annotation text GitHub puts on a job it could not give a runner. */
+export const NOT_ACQUIRED_RE = /not acquired by Runner|even after multiple attempts/i;
+
+/** A job that never ran a step (still queued when GitHub gave up on it). */
+const ranNoStep = (j) => !(j.steps || []).some((s) => s.startedAt && !String(s.startedAt).startsWith('0001'));
+
+/**
+ * Jobs of a finished run that GitHub cancelled because no runner picked them up: conclusion "cancelled", no step ever started and
+ * an annotation saying the job was not acquired (messages: { [job databaseId]: [annotation text, ...] }). A job cancelled from
+ * outside has no such annotation, so a "Cancel workflow" is never mistaken for a missing runner.
+ */
+export function unacquiredJobs(view, messages = {}) {
+  return (view?.jobs || []).filter((j) => j.conclusion === 'cancelled' && ranNoStep(j) && (messages[j.databaseId] || []).some((m) => NOT_ACQUIRED_RE.test(String(m))));
+}
+
+/** Jobs that never ran a step and ended "cancelled": the candidates whose annotations are worth reading. */
+export const neverStartedJobs = (view) => (view?.jobs || []).filter((j) => j.conclusion === 'cancelled' && ranNoStep(j));
+
+/**
+ * Whether to re-run the jobs GitHub gave no runner. The tool keeps waiting (and says "queued, no runner") instead of reading
+ * them as "no verdict", up to maxReruns re-runs and while the run is younger than budgetMin minutes.
+ */
+export function rerunDecision({ unacquired, reruns, maxReruns = 3, elapsedMin, budgetMin = 100 }) {
+  if (!unacquired) return { rerun: false, why: '' };
+  if (reruns >= maxReruns) return { rerun: false, why: 'no runner after ' + reruns + ' re-run' + (reruns === 1 ? '' : 's') + ' (limit ' + maxReruns + ')' };
+  if (elapsedMin >= budgetMin) return { rerun: false, why: 'no runner within the waiting budget of ' + budgetMin + ' min' };
+  return { rerun: true, why: 're-run ' + (reruns + 1) + '/' + maxReruns };
+}
+
+/**
+ * Jobs queued without a runner: seen (name -> epoch ms first seen queued) is updated in place (a job that started or ended drops
+ * out); returns [{ name, min }] of the jobs queued for at least afterMin minutes.
+ */
+export function noteQueued(seen, jobs, nowMs, afterMin = 5) {
+  const queued = new Set();
+  for (const j of jobs || []) if (j.status === 'queued' && !j.conclusion) queued.add(j.name);
+  for (const n of [...seen.keys()]) if (!queued.has(n)) seen.delete(n);
+  const out = [];
+  for (const n of queued) {
+    if (!seen.has(n)) seen.set(n, nowMs);
+    const min = Math.floor((nowMs - seen.get(n)) / 60000);
+    if (min >= afterMin) out.push({ name: n, min });
+  }
+  return out;
+}
+
+/**
+ * The jobs whose logs are kept before the run is deleted: every job that did not succeed (skipped ones have no log), plus the
+ * jobs named in extraNames (the iOS shards that hold a red flow or one without a verdict, although their job went green).
+ */
+export function evidenceJobs(jobs, extraNames = []) {
+  const extra = new Set(extraNames);
+  return (jobs || []).filter((j) => j.conclusion !== 'skipped' && ((j.conclusion && j.conclusion !== 'success') || extra.has(j.name)));
 }
 
 /** Logs one line per flow and returns true when every flow of the platform passed. */

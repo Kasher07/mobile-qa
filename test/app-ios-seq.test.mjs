@@ -84,3 +84,18 @@ test('synthetic_junit writes a failing testcase that summarize reads as a red fl
   assert.equal(res.red, 1);
   assert.ok(lines.some((l) => /FAIL flowx - infra: timeout/.test(l)), lines.join('\n'));
 });
+
+test('flow_limit: the env limit wins, else the flow\'s "timeout" in SHARDS, else 480', () => {
+  const lf = src.replace(/\r\n/g, '\n'); // a Windows checkout has CRLF
+  const start = lf.indexOf('flow_limit() {');
+  const fn = lf.slice(start, lf.indexOf('\n}\n', start) + 3);
+  const shards = JSON.stringify([{ flow: 'a', pass: 'light', timeout: 951 }, { flow: 'b', pass: 'light' }, { flow: 'a', pass: 'dark', timeout: 99999 }, { flow: 'c', pass: 'light', timeout: 'x' }]);
+  const run = (env, pass, flow) => spawnSync('bash', ['-c', 'FLOW_TIMEOUT=${APP_QA_FLOW_TIMEOUT:-480}\n' + fn + '\nflow_limit "$0" "$1"', pass, flow], { env: { ...process.env, SHARDS: shards, ...env }, encoding: 'utf8' }).stdout.trim();
+  assert.equal(run({}, 'light', 'a'), '951');
+  assert.equal(run({}, 'light', 'b'), '480');
+  assert.equal(run({}, 'dark', 'a'), '480'); // out of range: ignored
+  assert.equal(run({}, 'light', 'c'), '480');
+  assert.equal(run({}, 'light', 'nope'), '480');
+  assert.equal(run({ APP_QA_FLOW_TIMEOUT: '120' }, 'light', 'a'), '120');
+  assert.equal(run({ SHARDS: 'not json' }, 'light', 'a'), '480');
+});

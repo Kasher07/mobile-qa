@@ -10,7 +10,9 @@
 #                     pack several flows into one job, and a flow that breaks Maestro must not take the next ones with it.
 #   JUNIT_VERDICT=1   a failed flow is a test result in its junit.xml (read by summarize), not a failed step: exit 0 when every
 #                     flow folder has a junit.xml, else 1 (Maestro itself broke), as runner/app-ios.sh does.
-#   APP_QA_FLOW_TIMEOUT=<s>   (each mode) one Maestro run is killed after this long (default 480). A timeout, or a driver that did not
+#   APP_QA_FLOW_TIMEOUT=<s>   (each mode) one Maestro run is killed after this long (default 480, or the "timeout" the tool put on the flow in
+#                     SHARDS: 2.5 x the time the flow passed in before, floor 480, cap 1200: bin/app-qa-shards.mjs flowTimeoutSeconds;
+#                     the variable, when set, wins for every flow). A timeout, or a driver that did not
 #                     start, shuts the simulator down, boots it again and retries the flow once ("infra-retry" in its checks.txt); a
 #                     retry that hangs too gets a synthetic junit.xml with the failure "infra: timeout", so every flow has a verdict.
 #   APP_QA_SHARD_MINUTES=<n>  (each mode) overall deadline of the shard (default 50, under the job's timeout-minutes 60): flows not
@@ -39,6 +41,12 @@ fi
 xcrun simctl install "$UDID" "$APP"
 status=0
 FLOW_TIMEOUT=${APP_QA_FLOW_TIMEOUT:-480}
+# The limit of one flow: the env value when set, else the "timeout" (seconds, 60..3600) of its entry in SHARDS, else FLOW_TIMEOUT.
+flow_limit() { # $1 = light|dark, $2 = flow name
+  [ -n "${APP_QA_FLOW_TIMEOUT:-}" ] && { echo "$FLOW_TIMEOUT"; return; }
+  local t; t=$(node -e 'const s = JSON.parse(process.env.SHARDS).find((x) => x.pass === process.argv[1] && x.flow === process.argv[2]); const t = Number(s && s.timeout); console.log(t >= 60 && t <= 3600 ? Math.round(t) : "")' "$1" "$2" 2>/dev/null)
+  echo "${t:-$FLOW_TIMEOUT}"
+}
 SHARD_END=$(( $(date +%s) + ${APP_QA_SHARD_MINUTES:-50} * 60 ))
 # macOS has no GNU timeout: perl runs the command in its own process group and kills the group when the alarm rings (exit 124).
 with_timeout() { # $1 = seconds, rest = command
@@ -68,7 +76,8 @@ run_each() { # $1 = light|dark, $2.. = flow names; one Maestro run per flow, str
       echo "not-run: the shard deadline of ${APP_QA_SHARD_MINUTES:-50} min was reached" > "$dir/not-run"
       echo "not-run: $pass $f"; status=1; continue
     fi
-    local limit=$FLOW_TIMEOUT; [ "$left" -lt "$limit" ] && limit=$left
+    local flow_max; flow_max=$(flow_limit "$pass" "$f")
+    local limit=$flow_max; [ "$left" -lt "$limit" ] && limit=$left
     : > "$dir/maestro.log"
     maestro_once "$dir" "$f" "$limit"; local rc=$?
     if infra_failure "$rc" "$dir"; then
@@ -79,7 +88,7 @@ run_each() { # $1 = light|dark, $2.. = flow names; one Maestro run per flow, str
       xcrun simctl boot "$UDID" >> "$dir/maestro.log" 2>&1 || true
       xcrun simctl bootstatus "$UDID" -b >> "$dir/maestro.log" 2>&1 || true
       rm -rf "$dir/junit.xml" "$dir/maestro"
-      left=$(( SHARD_END - $(date +%s) )); limit=$FLOW_TIMEOUT; [ "$left" -lt "$limit" ] && limit=$left
+      left=$(( SHARD_END - $(date +%s) )); limit=$flow_max; [ "$left" -lt "$limit" ] && limit=$left
       if [ "$limit" -gt 60 ]; then maestro_once "$dir" "$f" "$limit"; rc=$?; else rc=124; fi
       if infra_failure "$rc" "$dir"; then
         echo "infra-retry failed: $pass $f (exit $rc)" >> "$dir/infra.txt"

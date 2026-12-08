@@ -260,6 +260,7 @@ jobs:
           name: res-ios-shard-${{ matrix.id }}
           path: sealed/ios-shard-${{ matrix.id }}.enc
           retention-days: 1
+          overwrite: true # a shard re-run after a failed attempt (bin/app-qa.mjs re-runs jobs GitHub gave no runner) uploads the same name
           if-no-files-found: warn
 
   # A native build happens once here; for a JS-only change (reuse android) this job is skipped and every flow job

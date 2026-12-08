@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { describeGroups, iosGroupsInput, junitTimes, packShards, parseShardCount, readFlowTimes, recordFlowTimes } from '../bin/app-qa-shards.mjs';
+import { badShardIds, describeGroups, flowTimeoutSeconds, iosGroupsInput, junitTimes, packShards, parseShardCount, readFlowTimes, recordFlowTimes, withFlowTimeouts } from '../bin/app-qa-shards.mjs';
 
 const light = (...names) => names.map((flow) => ({ flow, pass: 'light' }));
 const names = (groups) => groups.map((g) => g.map((s) => s.pass + ':' + s.flow));
@@ -72,4 +72,31 @@ test('durations are kept per platform and averaged with the run before; a failed
   assert.deepEqual(readFlowTimes('x.y', 'android', file), {});
   assert.deepEqual(readFlowTimes('x.y', 'ios', path.join(dir, 'missing.json')), {});
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('flow timeout: 2.5 x the recorded time, never below 480 s, never above 1200 s, 480 s when unknown', () => {
+  assert.equal(flowTimeoutSeconds(380.3), 951);
+  assert.equal(flowTimeoutSeconds(96), 480); // 240 s is under the floor
+  assert.equal(flowTimeoutSeconds(192), 480); // exactly the floor
+  assert.equal(flowTimeoutSeconds(268.5), 671);
+  assert.equal(flowTimeoutSeconds(900), 1200); // 2250 s is over the cap
+  for (const none of [undefined, null, 0, -5, NaN, 'x']) assert.equal(flowTimeoutSeconds(none), 480);
+  assert.equal(flowTimeoutSeconds(100, { floor: 60, cap: 200, factor: 1.5 }), 150);
+});
+
+test('withFlowTimeouts puts a timeout only on flows that need more than the floor; the widget step and unknown flows keep the default', () => {
+  const groups = [[{ flow: '01', pass: 'light' }, { flow: '07', pass: 'light' }], [{ flow: '03', pass: 'dark' }, { flow: 'home', pass: 'widgets' }, { flow: 'new', pass: 'light' }]];
+  const out = withFlowTimeouts(groups, { 'light:01': 380.3, 'light:07': 96, 'dark:03': 197.8, 'widgets:home': 900 });
+  assert.deepEqual(out[0], [{ flow: '01', pass: 'light', timeout: 951 }, { flow: '07', pass: 'light' }]);
+  assert.deepEqual(out[1], [{ flow: '03', pass: 'dark', timeout: 495 }, { flow: 'home', pass: 'widgets' }, { flow: 'new', pass: 'light' }]);
+  assert.deepEqual(groups[0][0], { flow: '01', pass: 'light' }); // the input is not changed
+  assert.deepEqual(JSON.parse(iosGroupsInput(out)[0].shards)[0], { flow: '01', pass: 'light', timeout: 951 });
+});
+
+test('badShardIds: the shards that hold a red or verdict-less flow', () => {
+  const groups = [light('a', 'b'), light('c'), [{ flow: 'c', pass: 'dark' }]];
+  const flows = [{ name: 'ios/light a', verdict: 'green' }, { name: 'ios/light b', verdict: 'red' }, { name: 'ios/light c', verdict: 'green' }, { name: 'ios/dark c', verdict: 'no verdict' }];
+  assert.deepEqual(badShardIds(groups, flows), ['1', '3']);
+  assert.deepEqual(badShardIds(groups, flows.map((f) => ({ ...f, verdict: 'green' }))), []);
+  assert.deepEqual(badShardIds([], flows), []);
 });

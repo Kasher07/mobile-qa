@@ -47,6 +47,28 @@ export function packShards(shards, n, times = {}) {
   return groups.filter((g) => g.items.length).map((g) => g.items.sort((a, b) => a.i - b.i).map((x) => x.s));
 }
 
+/**
+ * Seconds one Maestro run of a flow may take on the iOS Simulator: 2.5 times the duration the flow passed in before (recorded by
+ * recordFlowTimes), never below the floor (480 s) and never above the cap (1200 s). A flow with no recorded time gets the floor.
+ * 2026-12-08: 01-doc-danh-dau-ghi-chu (380 s recorded) was killed twice at the flat 480 s and ended "infra: timeout".
+ */
+export const FLOW_TIMEOUT_FLOOR_S = 480;
+export const FLOW_TIMEOUT_CAP_S = 1200;
+export const FLOW_TIMEOUT_FACTOR = 2.5;
+export function flowTimeoutSeconds(recorded, { floor = FLOW_TIMEOUT_FLOOR_S, cap = FLOW_TIMEOUT_CAP_S, factor = FLOW_TIMEOUT_FACTOR } = {}) {
+  const t = Number(recorded);
+  return Math.min(cap, Math.max(floor, t > 0 ? Math.round(t * factor) : floor));
+}
+
+/** Packed groups with a "timeout" (seconds) on every flow whose time is known and needs more than the floor (runner/app-ios-seq.sh reads it). */
+export const withFlowTimeouts = (groups, times = {}) => groups.map((g) => g.map((s) => {
+  const t = flowTimeoutSeconds(times[keyOf(s)]);
+  return s.pass !== 'widgets' && t > FLOW_TIMEOUT_FLOOR_S ? { ...s, timeout: t } : s;
+}));
+
+/** The ids (1-based, as in iosGroupsInput) of the shards that hold a flow without a green verdict: the logs of those jobs are kept. */
+export const badShardIds = (groups, flows) => groups.flatMap((g, i) => (g.some((s) => flows.some((f) => f.name === 'ios/' + s.pass + ' ' + s.flow && f.verdict !== 'green')) ? [String(i + 1)] : []));
+
 /** The workflow's ios_groups input: [{id, shards, device?}], shards being the JSON text of the group's list (a matrix cell holds a string). */
 export const iosGroupsInput = (groups, device = 'iphone') => groups.map((g, i) => ({ id: String(i + 1), shards: JSON.stringify(g), ...(device === 'iphone' ? {} : { device }) }));
 

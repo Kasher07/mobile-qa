@@ -52,12 +52,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, summarizeFlows, timedOutJobs, verdictExitCode, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, tarBin } from './app-qa-lib.mjs';
+import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, evidenceJobs, neverStartedJobs, noteQueued, rerunDecision, summarizeFlows, timedOutJobs, unacquiredJobs, verdictExitCode, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
 import { checkIosDevice } from '../runner/app-ios-device.mjs';
-import { describeGroups, iosGroupsInput, packShards, parseShardCount, readFlowTimes, recordFlowTimes } from './app-qa-shards.mjs';
+import { badShardIds, describeGroups, iosGroupsInput, packShards, parseShardCount, readFlowTimes, recordFlowTimes, withFlowTimeouts } from './app-qa-shards.mjs';
 import { findShell, mediaHash, nativeFingerprint, shellKey, storeShell } from './app-qa-shell.mjs';
 import { widgetPlan, widgetPlatforms } from './app-qa-widgets.mjs';
 
@@ -368,7 +368,41 @@ const giveLock = () => {
   try { gh(['release', 'edit', tag, '-R', REPO, '--title', tag + ' ios-background']); lockGiven = true; } catch { /* the lock then waits for it */ }
 };
 let cm = null;
+// nonGreen: the call did not end green (a red flow, no verdict, an error, an interruption): the logs of the jobs that did not succeed
+// are downloaded into outDir/job-logs before the run is deleted, and the run is kept when they could not be (2026-12-08: three iOS runs
+// with lost shards were deleted with nothing to read). redShards: the names of the iOS shard jobs that hold a flow without a green verdict.
+let nonGreen = false;
+let redShards = [];
 const findRun = () => JSON.parse(gh(['run', 'list', '-R', REPO, '-w', WORKFLOW, '-L', '20', '--json', 'databaseId,displayTitle'])).find((x) => x.displayTitle === rid)?.databaseId ?? null;
+/**
+ * Downloads the logs of the jobs that did not succeed (and of the iOS shards that hold a red or verdict-less flow) of the run into
+ * outDir/job-logs/<job>.log. A job GitHub never started has no log: its annotation is written instead. Resolves true when every
+ * wanted log (or the reason there is none) was written, false when a download failed (the caller then keeps the run).
+ */
+async function saveJobLogs() {
+  const view = JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'jobs']));
+  const wanted = evidenceJobs(view.jobs, redShards);
+  if (!wanted.length) return true;
+  const dir = path.join(outDir, 'job-logs');
+  fs.mkdirSync(dir, { recursive: true });
+  let ok = true;
+  for (const j of wanted) {
+    const f = path.join(dir, j.name.replace(/[^A-Za-z0-9._-]+/g, '_') + '.log');
+    try {
+      let text = '';
+      try { text = await ghAsync(['api', 'repos/' + REPO + '/actions/jobs/' + j.databaseId + '/logs']); } catch (e) {
+        if (!/404|Not Found|BlobNotFound/i.test(String(e.stderr || e.message))) throw e; // a job that never started has no log
+      }
+      if (!text.trim()) {
+        const notes = JSON.parse(await ghAsync(['api', 'repos/' + REPO + '/check-runs/' + j.databaseId + '/annotations'])).map((a) => a.message);
+        text = '(no log: the job ' + (j.conclusion || j.status) + ' without running a step)\n' + notes.join('\n') + '\n';
+      }
+      fs.writeFileSync(f, text);
+    } catch (e) { ok = false; log('could not download the log of ' + j.name + ': ' + String(e.stderr || e.message).split('\n')[0].slice(0, 140)); }
+  }
+  if (ok) log('job logs of ' + wanted.map((j) => j.name + ' (' + (j.conclusion || j.status) + ')').join(', ') + ' saved in ' + dir);
+  return ok;
+}
 let cleaning = null;
 function cleanup() {
   cleaning ??= (async () => {
@@ -381,8 +415,13 @@ function cleanup() {
           gh(['run', 'cancel', String(runId), '-R', REPO]);
           for (let t = 0; t < 24 && JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'status'])).status !== 'completed'; t++) await sleep(5000);
         }
-        gh(['run', 'delete', String(runId), '-R', REPO]);
-        log('run deleted');
+        // Evidence first: a run that did not end green is deleted only once the logs of its failed / cancelled / red-shard jobs are on disk.
+        if (nonGreen && !(await saveJobLogs())) {
+          log('run KEPT (job logs could not be downloaded; the sweep of a later call removes it after 30 min): https://github.com/' + REPO + '/actions/runs/' + runId);
+        } else {
+          gh(['run', 'delete', String(runId), '-R', REPO]);
+          log('run deleted');
+        }
       } catch { log('could not delete the run; the next app-qa call removes it: https://github.com/' + REPO + '/actions/runs/' + runId); }
     } else if (dispatched && !runId) log('run of ' + rid + ' not found; the next app-qa call removes it');
     // The key is replaced BEFORE the release goes: the release is the lock (sweepAndLock), so a waiting call takes over
@@ -399,12 +438,21 @@ function cleanup() {
   })();
   return cleaning;
 }
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => { log('interrupted, cleaning up'); cleanup().finally(() => process.exit(2)); });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => { log('interrupted, cleaning up'); nonGreen = true; cleanup().finally(() => process.exit(2)); });
 
+// GitHub cancels a hosted job it cannot give a runner after ~15 minutes (not this tool: 2026-12-08, runs 2 and 3). The tool keeps
+// waiting for the verdict: it says "queued, no runner" while a job waits and re-runs the jobs GitHub gave up on (gh run rerun
+// --failed), at most APP_QA_RERUNS times (default 3) and while the run is younger than APP_QA_QUEUE_BUDGET_MIN (default 100).
+const MAX_RERUNS = Math.max(0, Number(process.env.APP_QA_RERUNS ?? 3));
+const QUEUE_BUDGET_MIN = Math.max(1, Number(process.env.APP_QA_QUEUE_BUDGET_MIN ?? 100));
 async function waitGithub() {
   let last = '';
   let apiErrors = 0;
-  const deadline = Math.min(Date.now() + 150 * 60000, deadlineAt);
+  let reruns = 0;
+  const queuedSince = new Map();
+  let queuedLoggedAt = 0;
+  const waitStart = Date.now();
+  const deadline = Math.min(waitStart + (QUEUE_BUDGET_MIN + 50) * 60000, deadlineAt);
   for (;;) {
     let v;
     try {
@@ -421,8 +469,44 @@ async function waitGithub() {
     const jobs = v.jobs.filter((j) => j.conclusion !== 'skipped');
     const line = jobs.map((j) => j.name + ':' + (j.conclusion || j.status) + (j.steps?.find((s) => s.status === 'in_progress') ? ' (' + j.steps.find((s) => s.status === 'in_progress').name + ')' : '')).join(' | ');
     if (line !== last) { log(line); last = line; }
+    const queued = noteQueued(queuedSince, jobs, Date.now());
+    if (queued.length && Date.now() - queuedLoggedAt >= 5 * 60000) {
+      queuedLoggedAt = Date.now();
+      log('queued, no runner yet: ' + queued.map((q) => q.name + ' ' + q.min + ' min').join(', ') + ' (GitHub gives a hosted job up after ~15 min; the tool then re-runs it, up to ' + MAX_RERUNS + ' times)');
+    }
     if (v.status === 'completed') {
-      const outside = cancelledFromOutside(v);
+      // Jobs GitHub cancelled for want of a runner: re-run them and keep waiting (the finished shards keep their results).
+      const idle = neverStartedJobs(v);
+      let noRunner = [];
+      if (idle.length) {
+        const messages = {};
+        for (const j of idle) {
+          try { messages[j.databaseId] = JSON.parse(gh(['api', 'repos/' + REPO + '/check-runs/' + j.databaseId + '/annotations'])).map((a) => a.message); } catch { /* none */ }
+        }
+        const lost = unacquiredJobs(v, messages);
+        noRunner = lost;
+        if (lost.length) {
+          const d = rerunDecision({ unacquired: lost.length, reruns, maxReruns: MAX_RERUNS, elapsedMin: (Date.now() - waitStart) / 60000, budgetMin: QUEUE_BUDGET_MIN });
+          log('no runner for ' + lost.map((j) => j.name).join(', ') + ' (GitHub: not acquired by a hosted runner); ' + (d.rerun ? d.why : 'giving up: ' + d.why));
+          if (d.rerun) {
+            const attempt = Number(JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'attempt'])).attempt || 1);
+            let started = false;
+            try { gh(['run', 'rerun', String(runId), '-R', REPO, '--failed']); started = true; } catch (e) { log('could not re-run: ' + String(e.stderr || e.message).split('\n')[0].slice(0, 160)); }
+            if (started) {
+              reruns++;
+              // The run reads "completed" until GitHub has started the new attempt.
+              for (let t = 0; t < 20; t++) {
+                await sleep(3000);
+                try { const n = JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'attempt,status'])); if (Number(n.attempt) > attempt || n.status !== 'completed') break; } catch { /* retry */ }
+              }
+              last = '';
+              queuedSince.clear();
+              continue;
+            }
+          }
+        }
+      }
+      const outside = noRunner.length ? null : cancelledFromOutside(v); // a job GitHub gave no runner is not an outside cancel
       // Cancelled from outside, or a job that hit its timeout (GitHub says "cancelled" too): whatever the shards sealed is still
       // downloaded and read; a flow without a junit.xml is "no verdict" (exit 2), never a pass. The shard's own deadline
       // (runner/app-ios-seq.sh) makes the Seal step upload real content before the job timeout.
@@ -446,7 +530,7 @@ async function waitGithub() {
       await downloadAll(names, (name) => ghAsync(['run', 'download', String(runId), '-R', REPO, '-n', name, '-D', path.join(outDir, name)]), {
         concurrency: 6, log, cleanup: (name) => fs.rmSync(path.join(outDir, name), { recursive: true, force: true }),
       });
-      return;
+      return v;
     }
     if (Date.now() > deadline) throw new Error('timed out after ' + Math.round((Date.now() - started) / 60000) + ' min' + (deadline === deadlineAt ? ' (--max-min)' : ''));
     await sleep(10000);
@@ -456,6 +540,7 @@ async function waitGithub() {
 let code = 0;
 let flowRed = 0;
 let flowNone = 0;
+let iosGroupsDone = [];
 try {
   await acquireLock(() => gh(['release', 'create', tag, path.join(work, 'app.tgz.enc'), ...reuse.map((p) => path.join(work, 'shell-' + p + '.tgz.enc')), '-R', REPO, '--title', tag, '--notes', 'Temporary encrypted input of an app-qa run; deleted when the run ends.', '--prerelease']));
   // This call holds the lock now: nothing an earlier call left in outDir may be read as this run's result.
@@ -498,14 +583,19 @@ try {
     dispatched = true;
     // iOS shards: a few jobs that each run several flows. A placeholder keeps the (skipped) matrix non-empty when iOS is not part of the run.
     const iosPacked = ghPlatforms.includes('ios') ? packShards(plan.ios, opts.iosShards, readFlowTimes(appId, 'ios')) : [];
-    const iosGroups = iosPacked.length ? iosGroupsInput(iosPacked, opts.iosDevice) : [{ id: '0', shards: '[]' }];
+    // Each flow's Maestro limit is 2.5 x the time it passed in before (floor 480 s, cap 1200 s): runner/app-ios-seq.sh reads "timeout".
+    const iosTimed = withFlowTimeouts(iosPacked, readFlowTimes(appId, 'ios'));
+    const iosGroups = iosPacked.length ? iosGroupsInput(iosTimed, opts.iosDevice) : [{ id: '0', shards: '[]' }];
     if (iosPacked.length) log('ios shards (' + iosPacked.length + ' macOS jobs): ' + describeGroups(iosPacked));
+    const longer = iosTimed.flat().filter((s) => s.timeout);
+    if (longer.length) log('ios flow limits above 480 s: ' + longer.map((s) => s.flow + ' ' + s.timeout + ' s').join(', '));
     // MOBILE_QA_REF: run the workflow (and its runner scripts) of another branch, to try a change of this tool before it reaches main.
     gh(['workflow', 'run', WORKFLOW, '-R', REPO, ...(process.env.MOBILE_QA_REF ? ['--ref', process.env.MOBILE_QA_REF] : []), '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
       '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'ios_groups=' + JSON.stringify(iosGroups), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : []), ...(opts.perf ? ['-f', 'perf=1'] : [])]);
     for (let t = 0; !runId && t < 24; t++) { await sleep(3000); runId = findRun(); }
     if (!runId) throw new Error('run not found');
     log('run ' + rid + ': https://github.com/' + REPO + '/actions/runs/' + runId);
+    iosGroupsDone = iosPacked;
     await waitGithub();
     if (renamePending) giveLock();
   }
@@ -521,6 +611,7 @@ try {
     const ok = res.ok;
     for (const f of res.flows) log('verdict ' + f.name + ': ' + f.verdict);
     flowRed += res.red; flowNone += res.noVerdict;
+    if (p === 'ios' && !cm) redShards = badShardIds(iosGroupsDone, res.flows).map((id) => 'ios shard ' + id);
     // The durations balance the next iOS split (only a GitHub run has them: one job per shard, junit.xml per flow).
     if (p === 'ios' && !cm) recordFlowTimes({ appId, platform: 'ios', outDir, shards: plan.ios });
     // A passing --flows / --widgets run (no snapshot) still exits 0.
@@ -528,11 +619,13 @@ try {
   }
   // 1 when any flow is red, 2 when any has no verdict (no junit.xml: the shard never sealed, timed out, or did not run), else 0.
   code = verdictExitCode({ red: flowRed, noVerdict: flowNone });
+  nonGreen = code !== 0;
   log('verdicts: ' + flowRed + ' red, ' + flowNone + ' no verdict -> exit ' + code);
   log('results: ' + outDir + ' (' + Math.round((Date.now() - started) / 6000) / 10 + ' min)');
 } catch (e) {
   log('error: ' + e.message);
   code = 2;
+  nonGreen = true;
 } finally {
   await cleanup();
 }
