@@ -85,6 +85,7 @@ test('app-qa deletes a run that did not end green only after its job logs are on
   const del = body.indexOf("gh(['run', 'delete'");
   assert.ok(logs > 0 && del > logs, 'logs are saved before the run is deleted');
   assert.match(body, /nonGreen && !\(await saveJobLogs\(\)\)/);
+  assert.match(src, /'api', '--allow-escape-sequences', 'repos\/' \+ REPO \+ '\/actions\/jobs\//); // Actions logs hold ANSI escapes: gh api refuses them without the flag (2026-12-08)
   // the run is never cancelled by a second call: only this call's own run id is cancelled
   assert.equal((src.match(/'run', 'cancel'/g) || []).length, 2); // the abandoned-run sweep (older than 180 min) and the call's own cleanup
   assert.match(src, /ageMin\(r\.createdAt\) > 180\) \{ try \{ gh\(\['run', 'cancel'/);

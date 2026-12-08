@@ -390,7 +390,7 @@ async function saveJobLogs() {
     const f = path.join(dir, j.name.replace(/[^A-Za-z0-9._-]+/g, '_') + '.log');
     try {
       let text = '';
-      try { text = await ghAsync(['api', 'repos/' + REPO + '/actions/jobs/' + j.databaseId + '/logs']); } catch (e) {
+      try { text = await ghAsync(['api', '--allow-escape-sequences', 'repos/' + REPO + '/actions/jobs/' + j.databaseId + '/logs']); } catch (e) {
         if (!/404|Not Found|BlobNotFound/i.test(String(e.stderr || e.message))) throw e; // a job that never started has no log
       }
       if (!text.trim()) {
