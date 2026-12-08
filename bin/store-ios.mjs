@@ -176,12 +176,23 @@ async function main() {
           log('Codemagic: ' + b.status + (result === 'failed' ? ' (step logs in ' + outDir + ')' : ''));
           const product = o.platform === 'android' ? 'app.aab' : 'app.ipa';
           if (result === 'ok' && (o.platform === 'android' || !o.submit)) {
-            const art = (b.artefacts || []).find((x) => /store-(ios|android)\.enc$/.test(x.name));
+            const art = (b.artefacts || []).find((x) => /store-(ios|android)\.enc$|\.zip$/.test(x.name));
             try {
               if (!art) throw new Error('no sealed .aab among the artefacts');
               const r = await fetch(art.url, { headers: { 'x-auth-token': conf.token } });
               if (!r.ok) throw new Error('HTTP ' + r.status);
-              fs.writeFileSync(path.join(work, 'product.enc'), Buffer.from(await r.arrayBuffer()));
+              // Codemagic hands the artefacts back as one zip (mobile-qa_<n>_artifacts.zip holding sealed/store-*.enc, 2026-12-08).
+              const got = path.join(work, path.basename(art.name));
+              fs.writeFileSync(got, Buffer.from(await r.arrayBuffer()));
+              if (got.endsWith('.zip')) {
+                const unz = path.join(work, 'artefacts');
+                fs.mkdirSync(unz, { recursive: true });
+                execFileSync(tarBin, ['-xf', got], { cwd: unz, stdio: 'ignore' });
+                const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+                const enc = walk(unz).find((f) => /store-(ios|android)\.enc$/.test(f));
+                if (!enc) throw new Error('no sealed store-*.enc in ' + art.name);
+                fs.renameSync(enc, path.join(work, 'product.enc'));
+              } else fs.renameSync(got, path.join(work, 'product.enc'));
               execFileSync(process.execPath, [path.join(import.meta.dirname, '..', 'runner', 'app-crypt.mjs'), 'open', path.join(work, 'product.enc'), path.join(work, 'product.tgz')], { env: { ...process.env, APP_QA_KEY: key.toString('hex') }, stdio: 'ignore' });
               execFileSync(tarBin, ['-xzf', path.join(work, 'product.tgz'), '-C', outDir]);
               if (!fs.existsSync(path.join(outDir, product))) throw new Error(product + ' missing in the sealed result');
