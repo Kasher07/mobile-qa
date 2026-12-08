@@ -94,12 +94,21 @@ export function clearStaleResults(outDir) {
 /**
  * A finished GitHub run that somebody cancelled from outside (the Actions "Cancel workflow" button or `gh run cancel` from another
  * call or session) says nothing about the app: no flow ran to a verdict. Returns the sentence for the error, or null when the run
- * did not end that way. A job that failed or timed out makes it an ordinary failed run (its own log says why).
+ * did not end that way. A job that failed or timed out makes it an ordinary failed run (its own log says why). GitHub reports a job
+ * that hit its timeout-minutes as "cancelled" too: such a job (one that ran at least TIMEOUT_JOB_MIN minutes) is a timeout, not an
+ * outside cancel, and the results its shards sealed are still read (see timedOutJobs).
  * PTH deep lane 2026-12-03 (b76937dc, twice): every shard "no results", read as a red release.
  */
+export const TIMEOUT_JOB_MIN = 29;
+/** Jobs of a finished run that hit their timeout: conclusion timed_out, or "cancelled" after running at least TIMEOUT_JOB_MIN minutes (the shortest timeout-minutes in the workflow is 30). */
+export function timedOutJobs(view) {
+  return (view?.jobs || []).filter((j) => j.conclusion === 'timed_out'
+    || (j.conclusion === 'cancelled' && j.startedAt && j.completedAt && (Date.parse(j.completedAt) - Date.parse(j.startedAt)) / 60000 >= TIMEOUT_JOB_MIN));
+}
 export function cancelledFromOutside(view) {
   if (!view || view.status !== 'completed' || view.conclusion !== 'cancelled') return null;
   const jobs = (view.jobs || []).filter((j) => j.conclusion !== 'skipped');
+  if (timedOutJobs(view).length) return null;
   if (jobs.some((j) => j.conclusion && !['success', 'cancelled'].includes(j.conclusion))) return null;
   return 'the GitHub run was cancelled from outside this call (not by a timeout or a failing job); no flow ran to a verdict';
 }
@@ -116,7 +125,15 @@ export function callDeadline(startedMs, maxMin) {
 }
 
 /** Logs one line per flow and returns true when every flow of the platform passed. */
-export function summarize({ outDir, platform, shards, log }) {
+export function summarize(args) { return summarizeFlows(args).ok; }
+
+/**
+ * Same reading as summarize, with a verdict per flow: { ok, red, noVerdict, flows: [{ name, verdict: 'green'|'red'|'no verdict' }] }.
+ * A flow without a junit.xml (its shard never sealed, or the flow was "not-run" after the shard deadline) has no verdict: it is
+ * not red, the caller must say so (exit 2), never read it as a pass.
+ */
+export function summarizeFlows({ outDir, platform, shards, log }) {
+  const flows = [];
   let ok = shards.length > 0;
   let checked = false;
   for (const sh of shards) {
@@ -127,19 +144,30 @@ export function summarize({ outDir, platform, shards, log }) {
     // --perf: the frame-time rows the shard captured (runner/perf-gfx.mjs), one line per label
     try { for (const line of perfLines(JSON.parse(fs.readFileSync(path.join(dir, 'perf', 'perf.json'), 'utf8')))) log(platform + '/' + sh.pass + ' ' + sh.flow + ' ' + line); } catch { /* no perf capture */ }
     try { log(platform + '/' + sh.pass + ' ' + sh.flow + ' ' + startupLine(JSON.parse(fs.readFileSync(path.join(dir, 'perf', 'startup.json'), 'utf8')))); } catch { /* no cold-start capture */ }
-    if (!fs.existsSync(j)) { log(platform + '/' + sh.pass + ' ' + sh.flow + ': no results'); ok = false; continue; }
+    const key = platform + '/' + sh.pass + ' ' + sh.flow;
+    if (!fs.existsSync(j)) {
+      log(key + ': no results');
+      if (fs.existsSync(path.join(dir, 'not-run'))) log(key + ': not run (the shard deadline was reached first)');
+      ok = false; flows.push({ name: key, verdict: 'no verdict' }); continue;
+    }
+    let flowRed = false;
     const cases = [...fs.readFileSync(j, 'utf8').matchAll(/<testcase[^>]*name="([^"]+)"[^>]*?(\/>|>([\s\S]*?)<\/testcase>)/g)];
-    if (!cases.length) ok = false;
+    if (!cases.length) { ok = false; flows.push({ name: key, verdict: 'no verdict' }); continue; }
     for (const c of cases) {
       const failed = /<failure/.test(c[3] || '');
+      if (failed) flowRed = true;
       // A best-effort step that could not be done (the widget step's lock screen, Tinted) is skipped, not failed.
       const skipped = !failed && /<skipped/.test(c[3] || '');
       if (failed) ok = false;
       log(platform + '/' + sh.pass + ': ' + (failed ? 'FAIL ' : skipped ? 'skip ' : 'ok   ') + c[1] + (failed || skipped ? ' - ' + ((c[3].match(/<(?:failure|skipped)[^>]*>([^<]{0,300})/) || c[3].match(/message="([^"]*)"/))?.[1] || '').trim() : ''));
     }
+    flows.push({ name: key, verdict: flowRed ? 'red' : 'green' });
   }
-  return ok;
+  return { ok, red: flows.filter((f) => f.verdict === 'red').length, noVerdict: flows.filter((f) => f.verdict === 'no verdict').length || (shards.length ? 0 : 1), flows };
 }
+
+/** Exit code of a call from its flow verdicts: 1 when any flow is red, else 2 when any has no verdict, else 0. */
+export const verdictExitCode = ({ red, noVerdict }) => (red ? 1 : noVerdict ? 2 : 0);
 
 // ---- Codemagic (free personal plan: 500 macOS M2 minutes a month, one build at a time)
 export const kitDir = () => path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.cache'), 'kit-app-qa');

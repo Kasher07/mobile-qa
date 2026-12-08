@@ -47,3 +47,40 @@ test('each mode: one Maestro run per flow into its own folder, checks copied to 
   assert.match(src, /out\/ios-\$pass-\$f/);
   assert.match(src, /cp out\/ios-checks.txt "\$\{d\}checks.txt"/);
 });
+
+// ---- timeouts, retry, shard deadline (written in bash for macOS; these run on the machines that have bash and perl)
+const have = (c) => spawnSync(c, ['--version'], { encoding: 'utf8' }).status === 0 || spawnSync('perl', ['-v']).status === 0;
+
+test('with_timeout: a command that outlives its limit is killed with exit 124, a normal exit code passes through', { skip: !have('perl') }, () => {
+  const start = src.indexOf('with_timeout() {');
+  const fn = src.slice(start, src.indexOf('\n}\n', start) + 3);
+  const run = (cmd) => spawnSync('bash', ['-c', fn + '\n' + cmd], { encoding: 'utf8', timeout: 20000 });
+  assert.equal(run('with_timeout 1 sleep 30').status, 124);
+  assert.equal(run('with_timeout 5 bash -c "exit 3"').status, 3);
+  assert.equal(run('with_timeout 5 true').status, 0);
+});
+
+test('each mode: per-flow timeout, one retry after a simulator restart, a synthetic junit when the retry hangs, shard deadline marks not-run', () => {
+  assert.match(src, /APP_QA_FLOW_TIMEOUT:-480/);
+  assert.match(src, /APP_QA_SHARD_MINUTES:-50/);
+  assert.match(src, /xcrun simctl shutdown "\$UDID"/);
+  assert.match(src, /infra-retry/);
+  assert.match(src, /infra: timeout/);
+  assert.match(src, /not-run/);
+});
+
+test('synthetic_junit writes a failing testcase that summarize reads as a red flow', async () => {
+  const start = src.indexOf('synthetic_junit() {');
+  const fn = src.slice(start, src.indexOf('\n}\n', start) + 3);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seq-syn-'));
+  const r = spawnSync('bash', ['-c', fn + '\nsynthetic_junit "$0" flowx "infra: timeout (exit 124)"', dir], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const { summarizeFlows } = await import('../bin/app-qa-lib.mjs');
+  fs.mkdirSync(path.join(dir, 'ios-light-flowx'));
+  fs.renameSync(path.join(dir, 'junit.xml'), path.join(dir, 'ios-light-flowx', 'junit.xml'));
+  const lines = [];
+  const res = summarizeFlows({ outDir: dir, platform: 'ios', shards: [{ flow: 'flowx', pass: 'light' }], log: (l) => lines.push(l) });
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(res.red, 1);
+  assert.ok(lines.some((l) => /FAIL flowx - infra: timeout/.test(l)), lines.join('\n'));
+});

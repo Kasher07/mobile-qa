@@ -52,7 +52,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, summarize, tarBin } from './app-qa-lib.mjs';
+import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, summarizeFlows, timedOutJobs, verdictExitCode, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
@@ -423,8 +423,11 @@ async function waitGithub() {
     if (line !== last) { log(line); last = line; }
     if (v.status === 'completed') {
       const outside = cancelledFromOutside(v);
-      // Someone else cancelled the run: nothing to download or read, and no verdict on the app (exit 2, not a red release).
-      if (outside) throw new Error(outside + ' (run ' + runId + ')');
+      // Cancelled from outside, or a job that hit its timeout (GitHub says "cancelled" too): whatever the shards sealed is still
+      // downloaded and read; a flow without a junit.xml is "no verdict" (exit 2), never a pass. The shard's own deadline
+      // (runner/app-ios-seq.sh) makes the Seal step upload real content before the job timeout.
+      if (outside) log(outside + ' (run ' + runId + '); reading the results that exist');
+      for (const j of timedOutJobs(v)) log(j.name + ': hit its timeout; reading the results that were sealed');
       // Where the time went, per job and step (the run itself is deleted afterwards).
       const t0 = Date.parse(jobs.map((j) => j.startedAt).filter(Boolean).sort()[0] || 0);
       const mins = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 6000) / 10;
@@ -451,6 +454,8 @@ async function waitGithub() {
 }
 
 let code = 0;
+let flowRed = 0;
+let flowNone = 0;
 try {
   await acquireLock(() => gh(['release', 'create', tag, path.join(work, 'app.tgz.enc'), ...reuse.map((p) => path.join(work, 'shell-' + p + '.tgz.enc')), '-R', REPO, '--title', tag, '--notes', 'Temporary encrypted input of an app-qa run; deleted when the run ends.', '--prerelease']));
   // This call holds the lock now: nothing an earlier call left in outDir may be read as this run's result.
@@ -512,13 +517,18 @@ try {
   // Artifacts are sealed with this run's key: open them here.
   openArtifacts({ outDir, key, work, log, onApp: keepShell });
   for (const p of platforms.filter((x) => !(x === 'ios' && iosBackground))) {
-    const ok = summarize({ outDir, platform: p, shards: plan[p], log });
+    const res = summarizeFlows({ outDir, platform: p, shards: plan[p], log });
+    const ok = res.ok;
+    for (const f of res.flows) log('verdict ' + f.name + ': ' + f.verdict);
+    flowRed += res.red; flowNone += res.noVerdict;
     // The durations balance the next iOS split (only a GitHub run has them: one job per shard, junit.xml per flow).
     if (p === 'ios' && !cm) recordFlowTimes({ appId, platform: 'ios', outDir, shards: plan.ios });
     // A passing --flows / --widgets run (no snapshot) still exits 0.
-    if (!ok) code = 1;
-    else if (savesSnapshot && !moveLastPass(appId, p, current, baseHash[p])) log(p + ': last pass not moved (another run changed it meanwhile); the next --changed run covers the difference');
+    if (ok && savesSnapshot && !moveLastPass(appId, p, current, baseHash[p])) log(p + ': last pass not moved (another run changed it meanwhile); the next --changed run covers the difference');
   }
+  // 1 when any flow is red, 2 when any has no verdict (no junit.xml: the shard never sealed, timed out, or did not run), else 0.
+  code = verdictExitCode({ red: flowRed, noVerdict: flowNone });
+  log('verdicts: ' + flowRed + ' red, ' + flowNone + ' no verdict -> exit ' + code);
   log('results: ' + outDir + ' (' + Math.round((Date.now() - started) / 6000) / 10 + ' min)');
 } catch (e) {
   log('error: ' + e.message);

@@ -18,16 +18,25 @@ export function parseShardCount(v) {
 
 const keyOf = (s) => s.pass + ':' + s.flow;
 
+/** Seconds a flow with no recorded duration is planned at when no flow has one either (a first run): the widget step is far longer than a flow. */
+export const DEFAULT_SECONDS = { light: 120, dark: 120, widgets: 900 };
+
 /**
  * Splits shards ({flow, pass}) into at most n groups of about equal duration (longest first, each into the lightest group:
- * LPT). times: { 'light:flow': seconds } of an earlier run; a flow without a time counts as the mean of the known ones (1 when
- * none is known = an even split). Inside a group the planned order is kept (runner/app-ios-seq.sh runs light flows, the widget
+ * LPT). times: { 'light:flow': seconds } of an earlier run; a flow without a time counts as the mean of the known ones, or the
+ * seeded DEFAULT_SECONDS of its pass when none is known (the widget step, which has no recorded time, is never planned like a flow).
+ * The widget step (pass "widgets") gets a shard of its own when there are other flows and more than one shard. Inside a group the planned order is kept (runner/app-ios-seq.sh runs light flows, the widget
  * step, then dark flows anyway). Empty groups are never returned.
  */
 export function packShards(shards, n, times = {}) {
+  const widgets = shards.filter((s) => s.pass === 'widgets');
+  if (widgets.length && widgets.length < shards.length && n > 1) {
+    const rest = packShards(shards.filter((s) => s.pass !== 'widgets'), n - 1, times);
+    return [...rest, widgets];
+  }
   const known = shards.map((s) => times[keyOf(s)]).filter((t) => t > 0);
-  const mean = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 1;
-  const weight = (s) => (times[keyOf(s)] > 0 ? times[keyOf(s)] : mean);
+  const mean = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 0;
+  const weight = (s) => (times[keyOf(s)] > 0 ? times[keyOf(s)] : s.pass === 'widgets' ? DEFAULT_SECONDS.widgets : mean || DEFAULT_SECONDS[s.pass] || 120);
   const groups = Array.from({ length: Math.max(1, Math.min(n, shards.length)) }, () => ({ load: 0, items: [] }));
   const order = shards.map((s, i) => ({ s, i })).sort((a, b) => weight(b.s) - weight(a.s) || a.i - b.i);
   for (const { s, i } of order) {

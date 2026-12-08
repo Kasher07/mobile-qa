@@ -32,8 +32,16 @@ fs.mkdirSync(SHOTS, { recursive: true });
 fs.mkdirSync(GEN, { recursive: true });
 const cases = [];
 const log = (s) => console.log('[widgets ' + platform + '] ' + s);
-const run = (cmd, args, o = {}) => spawnSync(cmd, args, { encoding: o.buffer ? undefined : 'utf8', maxBuffer: 64 << 20, timeout: o.timeout || 600000, ...o });
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// The whole step is capped (WIDGETS_BUDGET_S, default 20 min): every external call gets at most the time left, and once it is spent
+// each call fails at once ("budget") so the step still writes its junit.xml instead of hanging the shard.
+const STARTED = Date.now();
+const BUDGET_MS = (Number(process.env.WIDGETS_BUDGET_S) > 0 ? Number(process.env.WIDGETS_BUDGET_S) : 1200) * 1000;
+const left = () => BUDGET_MS - (Date.now() - STARTED);
+const run = (cmd, args, o = {}) => {
+  if (left() <= 0) return { status: null, stdout: '', stderr: 'widget step budget of ' + BUDGET_MS / 1000 + ' s spent', error: new Error('budget') };
+  return spawnSync(cmd, args, { encoding: o.buffer ? undefined : 'utf8', maxBuffer: 64 << 20, ...o, timeout: Math.min(o.timeout || 600000, left()), killSignal: 'SIGKILL' });
+};
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(0, Math.min(ms, left())));
 const record = (name, ok, msg, best) => { cases.push({ name, ok, msg, skipped: !ok && !!best }); log((ok ? 'ok   ' : best ? 'skip ' : 'FAIL ') + name + (msg ? ' - ' + msg : '')); };
 
 /** Runs one Maestro flow file; its takeScreenshot files land in OUT/widgets. On failure keeps the screen's hierarchy. */
@@ -192,5 +200,6 @@ try {
 } catch (e) {
   record('widgets ' + platform + ': step crashed', false, String(e.message).slice(0, 300));
 }
+if (left() <= 0) record('widgets ' + platform + ': step budget', false, 'the whole step was cut at ' + BUDGET_MS / 1000 + ' s');
 fs.writeFileSync(path.join(OUT, 'junit.xml'), junitXml('widgets-' + platform, cases));
 process.exit(cases.some((c) => !c.ok && !c.skipped) ? 1 : 0);

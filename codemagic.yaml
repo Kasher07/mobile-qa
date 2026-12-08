@@ -34,6 +34,15 @@ workflows:
       - name: Prepare the app (JS repack or native build)
         script: |
           set -euo pipefail
+          # A failed prepare leaves evidence: the last lines of each log in the build log, and the logs sealed as out/build-ios.
+          prepare_failed() {
+            for f in prebuild pods xcodebuild; do
+              [ -f "$RUNNER_TEMP/$f.log" ] && { echo "--- last 60 lines of $f.log"; tail -n 60 "$RUNNER_TEMP/$f.log"; }
+            done
+            mkdir -p out/build-ios && cp "$RUNNER_TEMP"/*.log out/build-ios/ 2>/dev/null || true
+            for d in out/*/; do node runner/app-seal.mjs "${d%/}" || true; done
+          }
+          trap prepare_failed ERR
           if [[ ",${REUSE:-}," == *",ios,"* ]]; then
             env -u APP_QA_KEY bash runner/app-js-ios.sh
           else
