@@ -382,7 +382,7 @@ export function starvedAction(jobs, pool, poolCount) {
 // What counts as an issue (bad) or a remark (notes) for one page. Exported for tests: a broken page must never be "ok".
 // Runner / simulator / session tool failures (xcrun or simctl timing out, Safari or WebDriver session not created, safaridriver) say
 // nothing about the page: they are "could not run" (exit 2), never a page issue (exit 1). A page's own failures (HTTP, overflow, JS) are not here.
-const TOOL_ERROR = /ETIMEDOUT|\bxcrun\b|\bsimctl\b|safaridriver|session not created|could not create (a )?session|no WebDriver session|^webdriver .*(abort|timeout|ECONN|UND_ERR)|system window null|not checked: the job time budget/i;
+const TOOL_ERROR = /ETIMEDOUT|\bxcrun\b|\bsimctl\b|safaridriver|session not created|could not create (a )?session|no WebDriver session|^webdriver .*(abort|timeout|ECONN|UND_ERR)|system window null|not checked: the job time budget|not checked: the emulator network never came up/i;
 export function isToolError(msg) {
   return TOOL_ERROR.test(String(msg || ''));
 }
@@ -428,6 +428,7 @@ export function verdict(p) {
   if ((p.pageErrors || []).length) bad.push(p.pageErrors.length + ' JS errors: ' + p.pageErrors[0]);
   if (!(p.shots || []).length) bad.push('no screenshot');
   if (p.overlay) bad.push('a system window covered the page: ' + p.overlay);
+  for (const n of p.notes || []) notes.push(n); // the runner's own remarks on this page
   if (p.retried && !p.error) notes.push('passed on a second try (first: ' + p.retried + ')');
   if ((p.consoleErrors || []).length) notes.push(p.consoleErrors.length + ' console errors');
   if (p.infraNoise) notes.push(p.infraNoise + ' Cloudflare Page Shield/Turnstile console lines (not the page)');

@@ -345,7 +345,11 @@ pages: for (const [i, url] of urls.entries()) {
             cur.status = (await fetch(url, { redirect: 'follow', headers: { 'user-agent': ua, accept: 'text/html' }, signal: AbortSignal.timeout(20000) })).status;
             cur.statusSource = 'server request from the runner';
           } catch (e) {
-            cur.error = 'unreachable: ' + String((e.cause && e.cause.code) || e.message).slice(0, 120);
+            const why = String((e.cause && e.cause.code) || e.message).slice(0, 120);
+            // This request is only a hint for the status Safari does not expose. When Safari did load the page (it has
+            // text), the runner's own request failing (timeout, EPIPE) says nothing about the page: a note, not an error.
+            if ((cur.probe.textLen || 0) > 200) (cur.notes = cur.notes || []).push('status not known: the runner\'s own request failed (' + why + ') after Safari loaded the page');
+            else cur.error = 'unreachable: ' + why;
           }
         }
         const vh = cur.probe.innerHeight || 700;

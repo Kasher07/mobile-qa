@@ -67,6 +67,18 @@ test('simulator/session tool errors are could-not-run, not page issues', () => {
     assert.ok(v.infra.length >= 1, e);
   }
 });
+test('the Android emulator network never coming up is could-not-run, not a page issue', () => {
+  const e = 'not checked: the emulator network never came up (page.goto: net::ERR_NAME_NOT_RESOLVED at https://x.dev/)';
+  const v = verdict(pg({ error: e, probe: null }));
+  assert.ok(isToolError(e));
+  assert.deepEqual(v.bad.filter((b) => /ERROR/.test(b)), []);
+  assert.ok(v.infra.length >= 1);
+});
+test("the runner's own notes on a page are shown, never as an issue", () => {
+  const v = verdict(pg({ notes: ["status not known: the runner's own request failed (EPIPE) after Safari loaded the page"] }));
+  assert.ok(v.notes.some((n) => /EPIPE/.test(n)));
+  assert.ok(!v.bad.some((b) => /EPIPE/.test(b)));
+});
 test('a real page error stays an issue', () => {
   for (const e of ['unreachable: ENOTFOUND', 'net::ERR_NAME_NOT_RESOLVED']) {
     const v = verdict(pg({ error: e }));

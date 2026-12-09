@@ -269,6 +269,9 @@ for (const [i, url] of urls.entries()) {
     }
   } catch (e) {
     cur.error = String((e && e.message) || e).split('\n')[0].slice(0, 300);
+    // The emulator never resolved even example.com before the first page: a name or network error here says nothing
+    // about the page under test, so it is "could not run" (exit 2), not a page issue.
+    if (!netUp && /net::ERR_(NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|NETWORK_CHANGED|NAME_RESOLUTION_FAILED)/.test(cur.error)) cur.error = 'not checked: the emulator network never came up (' + cur.error + ')';
     if (PRIV) results.notes.push('error detail ' + (i + 1) + ': ' + String((e && e.stack) || e).slice(0, 600) + ' | logcat: ' + (await sh("logcat -d -t 400 | grep -i -E 'FATAL|crash|lmkd|Killing|Out of memory|renderer' | tail -6").catch(() => '')).slice(0, 900));
     try {
       const f = name + '-error.png';
