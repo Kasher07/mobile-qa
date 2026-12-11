@@ -15,6 +15,7 @@ UDID=$(xcrun simctl list devices available -j | node runner/app-ios-device.mjs) 
 xcrun simctl boot "$UDID" || true
 xcrun simctl bootstatus "$UDID" -b > /dev/null
 xcrun simctl list devices | grep "$UDID" | sed 's/^ */device=/' >> "$OUT/checks.txt"
+xcrun simctl list devices available | sed -n 's/^ *\(iPhone[^(]*[^ (]\) (.*/available_iphone=\1/p' >> "$OUT/checks.txt"
 if [ "$PASS" = dark ]; then
   xcrun simctl ui "$UDID" appearance dark
   xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large

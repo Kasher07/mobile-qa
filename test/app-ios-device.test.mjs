@@ -26,6 +26,17 @@ test('defaults to the usual numbered iPhone and selects an available iPad from t
   assert.equal(selectSimulator({ ...devices, ...onlyPhone }, 'ipad'), 'older-pad');
 });
 
+test('a foldable iPhone of the newest runtime is passed over for a plain phone, and used only when nothing else exists', () => {
+  const runtime27 = { name: 'iPhone Duo', udid: 'duo' };
+  const both = {
+    'com.apple.CoreSimulator.SimRuntime.iOS-27-2': [runtime27, { name: 'iPhone 18 Pro Max', udid: 'max' }],
+    'com.apple.CoreSimulator.SimRuntime.iOS-26-5': [{ name: 'iPhone 17 Pro', udid: 'old-phone' }],
+  };
+  assert.equal(selectSimulator(both), 'max');
+  assert.equal(selectSimulator({ 'com.apple.CoreSimulator.SimRuntime.iOS-27-2': [runtime27], 'com.apple.CoreSimulator.SimRuntime.iOS-26-5': both['com.apple.CoreSimulator.SimRuntime.iOS-26-5'] }), 'old-phone');
+  assert.equal(selectSimulator({ 'com.apple.CoreSimulator.SimRuntime.iOS-27-2': [runtime27] }), 'duo');
+});
+
 test('CLI rejects an unknown or missing family before app processing', () => {
   for (const value of [undefined, 'tablet', 'ipad; echo']) {
     assert.throws(() => checkIosDevice(value), /--ios-device/);

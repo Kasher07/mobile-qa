@@ -126,6 +126,8 @@ fi
 DATA=$(xcrun simctl get_app_container "$UDID" "$APP_ID" data 2>/dev/null)
 { du -sk "$APP" | awk '{print "app_kb=" $1}'
   xcrun simctl list devices | grep "$UDID" | sed 's/^ */device=/'
+  # What the selector chose from (runner/app-ios-device.mjs): a run on an odd device (2026-12-11: "iPhone Duo") is then readable from checks.txt
+  xcrun simctl list devices available | sed -n 's/^ *\(iPhone[^(]*[^ (]\) (.*/available_iphone=\1/p'
   if [ -n "$DATA" ] && [ -d "$DATA/Documents/bible" ]; then
     echo "bible_dir_backup_excluded=$(xattr -p com.apple.metadata:com_apple_backup_excludeItem "$DATA/Documents/bible" >/dev/null 2>&1 && echo yes || echo no)"
   fi
