@@ -22,11 +22,12 @@ export const isRetriableInfra = (err) => RETRIABLE_INFRA_RE.test(String((err && 
  * Runs fn; when it throws a retriable infra error, runs it once more (never twice). Anything else is thrown at once.
  * pause is injectable so the tests need no clock.
  */
-export async function retryInfraOnce(fn, { log = () => {}, pause = () => new Promise((r) => setTimeout(r, 5000)), label = 'step' } = {}) {
+export async function retryInfraOnce(fn, { log = () => {}, pause = () => new Promise((r) => setTimeout(r, 5000)), label = 'step', canRetry = () => true } = {}) {
   try { return await fn(); } catch (e) {
     if (!isRetriableInfra(e)) throw e;
     log(label + ': infra failure (' + String((e.stderr || e.message)).split('\n')[0].slice(0, 140) + '); retrying once');
     await pause();
+    if (!(await canRetry())) { log(label + ': the first attempt did land; not repeated'); return undefined; } // e.g. a lost response after the remote took the request
     return fn();
   }
 }

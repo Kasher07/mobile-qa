@@ -242,13 +242,13 @@ const savesSnapshot = !opts.flows && !opts.dark && !(opts.widgets && !opts.chang
 // cannot take the run at all (no login, repo or workflow unreachable or disabled) is "unavailable" (75), never a verdict on the app.
 let token = '';
 let remoteProbe = { ok: true };
-try { token = execFileSync('gh', ['auth', 'token', '--user', ACCOUNT], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { remoteProbe = { ok: false, why: 'no gh login for ' + ACCOUNT + ' (' + String(e.stderr || e.message).split('\n')[0].slice(0, 100) + ')' }; }
+try { token = execFileSync('gh', ['auth', 'token', '--user', ACCOUNT], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { if (ghPlatforms.length) remoteProbe = { ok: false, why: 'no gh login for ' + ACCOUNT + ' (' + String(e.stderr || e.message).split('\n')[0].slice(0, 100) + ')' }; }
 const env = { ...process.env, GH_TOKEN: token };
 const gh = (args, o = {}) => execFileSync('gh', args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 << 20, ...o });
 // Same, without blocking: the result downloads run side by side.
 const ghAsync = (args) => new Promise((ok, fail) => execFile('gh', args, { env, encoding: 'utf8', maxBuffer: 256 << 20 }, (e, stdout, stderr) => (e ? fail(Object.assign(e, { stderr })) : ok(stdout))));
 // The key goes through stdin, never the command line (other processes and audit logs can read argv).
-if (remoteProbe.ok) {
+if (remoteProbe.ok && ghPlatforms.length) { // an all-Codemagic run needs no GitHub workflow
   try {
     const state = execFileSync('gh', ['api', 'repos/' + REPO + '/actions/workflows/' + WORKFLOW, '--jq', '.state'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim();
     if (state !== 'active') remoteProbe = { ok: false, why: 'workflow ' + WORKFLOW + ' is ' + state };
@@ -340,6 +340,7 @@ const rid = 'aq-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) 
 const tag = 'app-qa-' + rid;
 const outDir = path.resolve(opts.out || path.join(os.tmpdir(), rid));
 fs.mkdirSync(outDir, { recursive: true });
+try { fs.rmSync(path.join(outDir, 'verdicts.json'), { force: true }); } catch { /* none */ } // a reused --out folder never shows an older run's verdicts
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'app-qa-'));
 fs.writeFileSync(path.join(work, 'list.txt'), files.join('\n') + '\n');
 execFileSync(tarBin, ['-czf', path.join(work, 'app.tgz'), '-T', path.join(work, 'list.txt')], { cwd: appDir });
@@ -560,6 +561,7 @@ async function waitGithub() {
 }
 
 let code = 0;
+const allVerdicts = []; // every shard verdict of every platform is kept (verdicts.json), a red one never hides another
 let flowRed = 0;
 let flowNone = 0;
 let iosGroupsDone = [];
@@ -614,7 +616,7 @@ try {
     // MOBILE_QA_REF: run the workflow (and its runner scripts) of another branch, to try a change of this tool before it reaches main.
     clock.start('dispatch');
     await retryInfraOnce(async () => gh(['workflow', 'run', WORKFLOW, '-R', REPO, ...(process.env.MOBILE_QA_REF ? ['--ref', process.env.MOBILE_QA_REF] : []), '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
-      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'ios_groups=' + JSON.stringify(iosGroups), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : []), ...(opts.perf ? ['-f', 'perf=1'] : [])]), { log, label: 'dispatch' });
+      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'ios_groups=' + JSON.stringify(iosGroups), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : []), ...(opts.perf ? ['-f', 'perf=1'] : [])]), { log, label: 'dispatch', canRetry: () => { try { runId = findRun(); } catch { /* unknown: retry */ } return !runId; } }); // a response lost after GitHub took the dispatch must not start a second run
     for (let t = 0; !runId && t < 24; t++) { await sleep(3000); runId = findRun(); }
     if (!runId) throw new Error('run not found');
     log('run ' + rid + ': https://github.com/' + REPO + '/actions/runs/' + runId);
@@ -631,7 +633,6 @@ try {
   }
   // Artifacts are sealed with this run's key: open them here.
   openArtifacts({ outDir, key, work, log, onApp: keepShell });
-  const allVerdicts = []; // every shard verdict of every platform is kept (verdicts.json), a red one never hides another
   for (const p of platforms.filter((x) => !(x === 'ios' && iosBackground))) {
     const res = summarizeFlows({ outDir, platform: p, shards: plan[p], log });
     allVerdicts.push(...res.flows);
@@ -647,10 +648,16 @@ try {
   // 1 when any flow is red, 2 when any has no verdict (no junit.xml: the shard never sealed, timed out, or did not run), else 0.
   // The store gate: a full run (no --flows / --changed / widgets-only) needs EVERY Maestro flow green; a flow that is absent from the
   // verdicts is a hole in the gate (exit 2), never a pass.
+  // The gate is strict (a hole = exit 2) for a run that claims to be one: all flows, the default dark pass, iOS in this call. A run that
+  // opts out (--dark X|none, or iOS left to the background: README, `--ios wait` is the gate) is not a gate: its verdicts decide the exit,
+  // and verdicts.json says gateComplete:false so nothing mistakes it for a store pass.
   const fullRun = !opts.flows && !opts.changed && !wplan;
-  const gateMissing = fullRun ? storeGateMissing({ flowNames, darkFlows: opts.dark === 'none' ? [] : opts.dark ? opts.dark.split(',') : darkDefault, platforms: platforms.filter((x) => !(x === 'ios' && iosBackground)), verdicts: allVerdicts }) : [];
-  if (gateMissing.length) log('store gate: not green: ' + gateMissing.join(', '));
-  try { fs.writeFileSync(path.join(outDir, 'verdicts.json'), JSON.stringify({ verdicts: allVerdicts, gateMissing, phasesMs: clock.summary() }, null, 1)); } catch { /* folder gone */ }
+  const optedOut = !!opts.dark || iosBackground;
+  const gateFacts = { flowNames, darkFlows: darkDefault, platforms: platforms.filter((x) => !(x === 'ios' && iosBackground)), verdicts: allVerdicts };
+  const gateHoles = fullRun ? storeGateMissing(gateFacts).concat(iosBackground && platforms.includes('ios') ? ['ios: background run, result not in this call'] : []) : [];
+  const gateMissing = optedOut ? [] : gateHoles;
+  if (gateHoles.length) log('store gate: ' + (optedOut ? 'NOT a gate run (--dark / background iOS), not green: ' : 'not green: ') + gateHoles.join(', '));
+  try { fs.writeFileSync(path.join(outDir, 'verdicts.json'), JSON.stringify({ verdicts: allVerdicts, gateComplete: fullRun && !gateHoles.length, gateMissing: gateHoles, phasesMs: clock.summary() }, null, 1)); } catch { /* folder gone */ }
   // 1 when any flow is red, 2 when any has no verdict or the full gate has a hole, 75 when GitHub gave no runner and nothing ran, else 0.
   code = finalExitCode({ red: flowRed, noVerdict: flowNone, gateMissing: gateMissing.length, unavailable: runnerGaveUp, ran: allVerdicts.some((v) => v.verdict !== 'no verdict') });
   nonGreen = code !== 0;
@@ -660,6 +667,7 @@ try {
   log('error: ' + e.message);
   code = exitCodeOfError(e);
   nonGreen = true;
+  try { fs.writeFileSync(path.join(outDir, 'verdicts.json'), JSON.stringify({ verdicts: allVerdicts, gateComplete: false, error: String(e.message).slice(0, 300), exit: code, phasesMs: clock.summary() }, null, 1)); } catch { /* folder gone */ }
 } finally {
   await cleanup();
 }

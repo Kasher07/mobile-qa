@@ -80,3 +80,13 @@ test('phase clock sums dispatch, wait and collect separately', () => {
   c.start('dispatch'); t = 10; c.start('wait'); t = 510; c.start('collect'); t = 530;
   assert.deepEqual(c.summary(), { dispatch: 10, wait: 500, collect: 20 });
 });
+
+test('retryInfraOnce: a dispatch that did land (lost response) is not repeated', async () => {
+  let calls = 0;
+  const out = await retryInfraOnce(async () => { calls++; throw Object.assign(new Error('x'), { stderr: 'HTTP 502 bad gateway' }); }, { pause: () => {}, canRetry: () => false });
+  assert.equal(calls, 1);
+  assert.equal(out, undefined);
+  let n = 0;
+  await retryInfraOnce(async () => { n++; if (n === 1) throw new Error('getaddrinfo ENOTFOUND api.github.com'); }, { pause: () => {}, canRetry: () => true });
+  assert.equal(n, 2);
+});
