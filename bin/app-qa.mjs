@@ -45,14 +45,16 @@
 // and replaces only the JS (no Xcode/Gradle); --full forces a native build.
 // The app (git-tracked + untracked-not-ignored files, so uncommitted work is tested) is packed, encrypted with a fresh
 // AES-256-GCM key (repo secret APP_QA_KEY / a Codemagic build variable) and uploaded as a temporary release asset:
-// nothing readable of the app stays in the public repo. Exit: 0 passed (or nothing to run), 1 a flow failed, 2 error.
+// nothing readable of the app stays in the public repo. Exit: 0 passed (or nothing to run), 1 a flow failed, 2 error / no verdict,
+// 75 unavailable (GitHub cannot take the run: no login, workflow off, no runner). Phases: preflight -> dispatch -> wait -> collect
+// (bin/app-qa-phases.mjs); verdicts.json in the out folder keeps every shard verdict.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, evidenceJobs, neverStartedJobs, noteQueued, rerunDecision, summarizeFlows, timedOutJobs, unacquiredJobs, verdictExitCode, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, tarBin } from './app-qa-lib.mjs';
+import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, evidenceJobs, neverStartedJobs, noteQueued, rerunDecision, summarizeFlows, timedOutJobs, unacquiredJobs, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
@@ -60,6 +62,7 @@ import { checkIosDevice } from '../runner/app-ios-device.mjs';
 import { badShardIds, describeGroups, iosGroupsInput, packShards, parseShardCount, readFlowTimes, recordFlowTimes, withFlowTimeouts } from './app-qa-shards.mjs';
 import { findShell, mediaHash, nativeFingerprint, shellKey, storeShell } from './app-qa-shell.mjs';
 import { widgetPlan, widgetPlatforms } from './app-qa-widgets.mjs';
+import { EXIT, UnavailableError, exitCodeOfError, finalExitCode, phaseClock, preflight, retryInfraOnce, storeGateMissing } from './app-qa-phases.mjs';
 
 const REPO = process.env.MOBILE_QA_REPO || 'Kasher07/mobile-qa';
 const ACCOUNT = process.env.MOBILE_QA_ACCOUNT || 'Kasher07';
@@ -235,12 +238,27 @@ useLane(null);
 // A widgets-only call ran no flow.
 const savesSnapshot = !opts.flows && !opts.dark && !(opts.widgets && !opts.changed);
 
-const token = execFileSync('gh', ['auth', 'token', '--user', ACCOUNT], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+// Preflight, before anything is packed, locked or dispatched: a flow file that is missing is "could not check" (2); a GitHub that
+// cannot take the run at all (no login, repo or workflow unreachable or disabled) is "unavailable" (75), never a verdict on the app.
+let token = '';
+let remoteProbe = { ok: true };
+try { token = execFileSync('gh', ['auth', 'token', '--user', ACCOUNT], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { remoteProbe = { ok: false, why: 'no gh login for ' + ACCOUNT + ' (' + String(e.stderr || e.message).split('\n')[0].slice(0, 100) + ')' }; }
 const env = { ...process.env, GH_TOKEN: token };
 const gh = (args, o = {}) => execFileSync('gh', args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 << 20, ...o });
 // Same, without blocking: the result downloads run side by side.
 const ghAsync = (args) => new Promise((ok, fail) => execFile('gh', args, { env, encoding: 'utf8', maxBuffer: 256 << 20 }, (e, stdout, stderr) => (e ? fail(Object.assign(e, { stderr })) : ok(stdout))));
 // The key goes through stdin, never the command line (other processes and audit logs can read argv).
+if (remoteProbe.ok) {
+  try {
+    const state = execFileSync('gh', ['api', 'repos/' + REPO + '/actions/workflows/' + WORKFLOW, '--jq', '.state'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim();
+    if (state !== 'active') remoteProbe = { ok: false, why: 'workflow ' + WORKFLOW + ' is ' + state };
+  } catch (e) { remoteProbe = { ok: false, why: String(e.stderr || e.message).split('\n')[0].slice(0, 140) }; }
+}
+const pre = preflight({ plan: Object.fromEntries(platforms.map((p) => [p, plan[p]])), maestroDir, remote: remoteProbe, needCodemagic: { wanted: force?.lane === 'codemagic', have: !force || force.lane !== 'codemagic' || cmConfigs.some((c) => !force.account || c.index === force.account) } });
+if (!pre.ok) {
+  log('preflight failed (exit ' + pre.code + '): ' + pre.problems.join('; '));
+  process.exit(pre.code);
+}
 const setSecret = (name, hex) => execFileSync('gh', ['secret', 'set', name, '-R', REPO], { env, input: hex, stdio: ['pipe', 'pipe', 'pipe'] });
 const setKey = (hex) => setSecret('APP_QA_KEY', hex);
 // The long-lived key of the sealed compile caches (cacheKeyHex): the same value every call, so the cache of the last run opens.
@@ -403,6 +421,8 @@ async function saveJobLogs() {
   if (ok) log('job logs of ' + wanted.map((j) => j.name + ' (' + (j.conclusion || j.status) + ')').join(', ') + ' saved in ' + dir);
   return ok;
 }
+const clock = phaseClock(); // dispatch -> wait -> collect: the wait holds nothing local; only collect (download, unpack) is heavy
+let runnerGaveUp = false;
 let cleaning = null;
 function cleanup() {
   cleaning ??= (async () => {
@@ -488,6 +508,7 @@ async function waitGithub() {
         if (lost.length) {
           const d = rerunDecision({ unacquired: lost.length, reruns, maxReruns: MAX_RERUNS, elapsedMin: (Date.now() - waitStart) / 60000, budgetMin: QUEUE_BUDGET_MIN });
           log('no runner for ' + lost.map((j) => j.name).join(', ') + ' (GitHub: not acquired by a hosted runner); ' + (d.rerun ? d.why : 'giving up: ' + d.why));
+          if (!d.rerun) runnerGaveUp = true;
           if (d.rerun) {
             const attempt = Number(JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'attempt'])).attempt || 1);
             let started = false;
@@ -525,6 +546,7 @@ async function waitGithub() {
         }
         try { fs.writeFileSync(path.join(outDir, 'failed.log'), gh(['run', 'view', String(runId), '-R', REPO, '--log-failed'])); } catch { /* none */ }
       }
+      clock.start('collect');
       // Each artifact by name, six at a time, retried while GitHub throttles the download (a finished run is worth waiting ~17 min for, never deleted unread).
       const names = JSON.parse(gh(['api', 'repos/' + REPO + '/actions/runs/' + runId + '/artifacts?per_page=100', '--jq', '[.artifacts[].name]']));
       await downloadAll(names, (name) => ghAsync(['run', 'download', String(runId), '-R', REPO, '-n', name, '-D', path.join(outDir, name)]), {
@@ -590,14 +612,17 @@ try {
     const longer = iosTimed.flat().filter((s) => s.timeout);
     if (longer.length) log('ios flow limits above 480 s: ' + longer.map((s) => s.flow + ' ' + s.timeout + ' s').join(', '));
     // MOBILE_QA_REF: run the workflow (and its runner scripts) of another branch, to try a change of this tool before it reaches main.
-    gh(['workflow', 'run', WORKFLOW, '-R', REPO, ...(process.env.MOBILE_QA_REF ? ['--ref', process.env.MOBILE_QA_REF] : []), '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
-      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'ios_groups=' + JSON.stringify(iosGroups), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : []), ...(opts.perf ? ['-f', 'perf=1'] : [])]);
+    clock.start('dispatch');
+    await retryInfraOnce(async () => gh(['workflow', 'run', WORKFLOW, '-R', REPO, ...(process.env.MOBILE_QA_REF ? ['--ref', process.env.MOBILE_QA_REF] : []), '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
+      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'ios_groups=' + JSON.stringify(iosGroups), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : []), ...(opts.perf ? ['-f', 'perf=1'] : [])]), { log, label: 'dispatch' });
     for (let t = 0; !runId && t < 24; t++) { await sleep(3000); runId = findRun(); }
     if (!runId) throw new Error('run not found');
     log('run ' + rid + ': https://github.com/' + REPO + '/actions/runs/' + runId);
     iosGroupsDone = iosPacked;
+    clock.start('wait');
     await waitGithub();
     if (renamePending) giveLock();
+    log('phases (ms): ' + JSON.stringify(clock.summary()));
   }
   if (cm && !iosBackground) {
     const build = await cm.wait(cmBuildId);
@@ -606,8 +631,10 @@ try {
   }
   // Artifacts are sealed with this run's key: open them here.
   openArtifacts({ outDir, key, work, log, onApp: keepShell });
+  const allVerdicts = []; // every shard verdict of every platform is kept (verdicts.json), a red one never hides another
   for (const p of platforms.filter((x) => !(x === 'ios' && iosBackground))) {
     const res = summarizeFlows({ outDir, platform: p, shards: plan[p], log });
+    allVerdicts.push(...res.flows);
     const ok = res.ok;
     for (const f of res.flows) log('verdict ' + f.name + ': ' + f.verdict);
     flowRed += res.red; flowNone += res.noVerdict;
@@ -618,13 +645,20 @@ try {
     if (ok && savesSnapshot && !moveLastPass(appId, p, current, baseHash[p])) log(p + ': last pass not moved (another run changed it meanwhile); the next --changed run covers the difference');
   }
   // 1 when any flow is red, 2 when any has no verdict (no junit.xml: the shard never sealed, timed out, or did not run), else 0.
-  code = verdictExitCode({ red: flowRed, noVerdict: flowNone });
+  // The store gate: a full run (no --flows / --changed / widgets-only) needs EVERY Maestro flow green; a flow that is absent from the
+  // verdicts is a hole in the gate (exit 2), never a pass.
+  const fullRun = !opts.flows && !opts.changed && !wplan;
+  const gateMissing = fullRun ? storeGateMissing({ flowNames, darkFlows: opts.dark === 'none' ? [] : opts.dark ? opts.dark.split(',') : darkDefault, platforms: platforms.filter((x) => !(x === 'ios' && iosBackground)), verdicts: allVerdicts }) : [];
+  if (gateMissing.length) log('store gate: not green: ' + gateMissing.join(', '));
+  try { fs.writeFileSync(path.join(outDir, 'verdicts.json'), JSON.stringify({ verdicts: allVerdicts, gateMissing, phasesMs: clock.summary() }, null, 1)); } catch { /* folder gone */ }
+  // 1 when any flow is red, 2 when any has no verdict or the full gate has a hole, 75 when GitHub gave no runner and nothing ran, else 0.
+  code = finalExitCode({ red: flowRed, noVerdict: flowNone, gateMissing: gateMissing.length, unavailable: runnerGaveUp, ran: allVerdicts.some((v) => v.verdict !== 'no verdict') });
   nonGreen = code !== 0;
   log('verdicts: ' + flowRed + ' red, ' + flowNone + ' no verdict -> exit ' + code);
   log('results: ' + outDir + ' (' + Math.round((Date.now() - started) / 6000) / 10 + ' min)');
 } catch (e) {
   log('error: ' + e.message);
-  code = 2;
+  code = exitCodeOfError(e);
   nonGreen = true;
 } finally {
   await cleanup();
