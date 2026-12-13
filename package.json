@@ -13,7 +13,12 @@
     "playwright-core": "1.65.2"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "check": "node scripts/check.mjs",
+    "verify:changed": "node scripts/verify-changed.mjs",
+    "test": "node --test test/*.test.mjs",
+    "e2e": "node scripts/e2e.mjs",
+    "nightly": "npm run check && npm test && npm run e2e",
+    "ship": "node scripts/ship.mjs"
   },
   "devDependencies": {
     "yaml": "2.9.1"
