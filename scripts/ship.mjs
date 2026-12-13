@@ -10,10 +10,15 @@ function requireClean() {
   }
 }
 
+// npm swallows "--dry-run" after "npm run ship" and exposes it as an env var.
+const dry = args[0] === '--dry-run' || process.env.npm_config_dry_run === 'true';
+const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 requireClean();
+const startSha = head();
 execFileSync(process.execPath, ['scripts/check.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['--test', 'test/*.test.mjs'], { stdio: 'inherit' });
 requireClean();
+if (head() !== startSha) throw new Error('HEAD changed while checks ran; refusing to push.');
 const push = ['push', 'origin', 'HEAD:main'];
-if (args[0] === '--dry-run') console.log('Dry run: git ' + push.join(' '));
+if (dry) console.log('Dry run: git ' + push.join(' '));
 else execFileSync('git', push, { stdio: 'inherit' });

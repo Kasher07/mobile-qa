@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, dirname } from 'node:path';
 import './check.mjs';
 
 function paths(...args) {
@@ -17,9 +17,14 @@ const full = changed.some(path => ['package.json', 'package-lock.json', '.gitatt
 const tests = readdirSync('test').filter(name => name.endsWith('.test.mjs'))
   .map(name => 'test/' + name).filter(test => {
     if (full || changed.includes(test)) return true;
-    // Some tests construct paths with path.join(root, 'runner', 'file.sh').
+    // Tests build paths dynamically ('../runner/' + f + '.mjs', path.join(root, 'runner', 'x.sh')),
+    // so also select any test that mentions the changed file's directory. This over-tests, never under-tests.
     const source = readFileSync(test, 'utf8');
-    return changed.some(path => source.includes(path) || source.includes(basename(path)));
+    return changed.some(path => {
+      const dir = dirname(path);
+      return source.includes(path) || source.includes(basename(path))
+        || (dir !== '.' && (source.includes(dir + '/') || source.includes("'" + dir + "'")));
+    });
   });
 
 if (tests.length) execFileSync(process.execPath, ['--test', ...tests], { stdio: 'inherit' });
