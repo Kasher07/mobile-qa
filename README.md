@@ -6,7 +6,7 @@ Real-phone checks on GitHub Actions, three tools in one repo:
 - `bin/app-qa.mjs`: Maestro flows of an Expo app on real release builds (Android on the GitHub emulator, iOS on Codemagic or GitHub macOS shards).
 - `bin/store-ios.mjs`: iOS/Android store builds with `eas build --local` on a hosted Mac.
 
-Needs Node 22+ (`npm ci`) and the `gh` account `Kasher07`. Check: `npm run check` (syntax of every .mjs and .sh). There is no test suite.
+Needs Node 22+ (`npm ci`) and the `gh` account `Kasher07`. Check: `npm run check` (syntax of every .mjs and .sh, core tests in `checks/core.test.mjs`, `bash -n`). Ship: `npm run ship` = check, `checks/smoke.mjs`, then push to main (`-- --dry-run` skips the push).
 The runners only run on GitHub, so after a runner change do one live run.
 
 Exit codes: 0 ok, 1 a problem was found (failed flow, overflow, red verdict), 2 could not check (bad input, no verdict), app-qa also 75 = service or runner not available (never a pass).

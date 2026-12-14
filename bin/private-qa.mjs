@@ -19,7 +19,7 @@ const WORKFLOW = 'mobile-qa.yml';
 const SECRET = 'PRIVATE_QA_KEY';
 const DEADLINE_MS = 75 * 60000;
 export const DEFAULT_OUT = process.env.MOBILE_QA_PRIVATE_OUT || 'D:/Kit/tmp_research/mobile-qa-private';
-const LOCK_FILE = process.env.MOBILE_QA_LOCK || path.join(os.tmpdir(), 'mobile-qa-private.lock');
+const LOCK_FILE = path.join(os.tmpdir(), 'mobile-qa-private.lock');
 const LOCK_MAX_AGE_MS = DEADLINE_MS + 15 * 60000; // call deadline + cleanup time: an older lock is stale whatever its PID
 const runGh = (args, o) => execFileSync('gh', args, o);
 const log = (s) => console.log('[mobile-qa:private] ' + s);

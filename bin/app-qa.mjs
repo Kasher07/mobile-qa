@@ -14,7 +14,7 @@ import { checkIosDevice } from '../runner/app-ios-device.mjs';
 import { badShardIds, describeGroups, iosGroupsInput, packShards, parseShardCount, readFlowTimes, recordFlowTimes, withFlowTimeouts } from './app-qa-shards.mjs';
 import { findShell, mediaHash, nativeFingerprint, shellKey, storeShell } from './app-qa-shell.mjs';
 import { widgetPlan, widgetPlatforms } from './app-qa-widgets.mjs';
-import { EXIT, UnavailableError, exitCodeOfError, finalExitCode, phaseClock, preflight, retryInfraOnce, storeGateMissing } from './app-qa-phases.mjs';
+import { exitCodeOfError, finalExitCode, phaseClock, preflight, retryInfraOnce, storeGateMissing } from './app-qa-phases.mjs';
 
 const REPO = process.env.MOBILE_QA_REPO || 'Kasher07/mobile-qa';
 const ACCOUNT = process.env.MOBILE_QA_ACCOUNT || 'Kasher07';

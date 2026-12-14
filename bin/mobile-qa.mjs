@@ -46,7 +46,7 @@ export function parseArgs(argv) {
     else if (a === '--allow-writes') opts.allowWrites = argv[++i];
     else if (a === '--file') opts.urls.push(...readUrlFile(argv[++i]));
     else if (a === '-h' || a === '--help') {
-      console.log(fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n').slice(1, 7).join('\n'));
+      console.log('Usage: node bin/mobile-qa.mjs <url...> [--file F] [--platforms ios,android] [--out DIR] [--segments N] [--steps F] [--private]');
       process.exit(0);
     } else if (a.startsWith('--')) throw new InputError('unknown option ' + a);
     else opts.urls.push(a);
