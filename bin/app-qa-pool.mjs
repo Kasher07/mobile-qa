@@ -1,13 +1,4 @@
-// Which runner takes the iOS half of an app-qa call: one of the Codemagic accounts (Mac mini M2, all flows in one
-// simulator session) or GitHub macOS shards (free on this public repo, but ~9 min of Mac setup per flow).
-//
-// Rule (auto): ask every Codemagic account for its builds (GET /builds, every app of the account). An account is busy
-// while it has a build that is not in a final state (a free personal plan runs one build at a time), or while an earlier
-// app-qa call on this machine claimed it less than 3 minutes ago (the build list can lag behind a just-started build).
-// Minutes used = build minutes started this calendar month (UTC), a running build counted up to now. Choosing and
-// claiming happen under one lock file (pool.lock), so two calls at once never take the same account. Take the idle account with the
-// most minutes left, if it has at least 45 left (max_build_duration is 40); ties go to the lower number. Every account
-// busy, nearly out of minutes or unreachable: GitHub macOS shards, never a queue. --ios-on forces a lane.
+// Claims bridge the gap between choosing a free account and its build appearing in the API.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -20,11 +11,7 @@ export const CLAIM_MS = 3 * 60e3;
 
 export const monthStartMs = (now) => { const d = new Date(now); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
 
-/**
- * builds: Codemagic build objects ({ status, createdAt, startedAt, finishedAt }). Returns { busy, running, minutes }:
- * busy = some not-final build was created within STALE_MS; minutes = whole minutes (rounded up per build) between each
- * build's start and its end (now for a running one), counting only the part inside the current UTC month.
- */
+// Count only the part of each build inside the UTC billing month.
 export function usage(builds, now = Date.now()) {
   const monthStart = monthStartMs(now);
   let minutes = 0;
@@ -53,10 +40,6 @@ const left = (a) => a.quota - a.minutes;
 /** "#1 busy (build 10 building), 123/500 min" */
 export const describeAccount = (a) => a.label + ' ' + (a.error ? 'unreachable (' + a.error + ')' : (a.busy ? 'busy' + (a.running ? ' (build ' + a.running.index + ' ' + a.running.status + ')' : ' (claimed just now)') : 'idle') + ', ' + a.minutes + '/' + a.quota + ' min used');
 
-/**
- * accounts: [{ index, label, busy, running, minutes, quota, error }] (error = the API could not be read).
- * Returns { lane: 'codemagic', account: <entry>, why } or { lane: 'github', why }.
- */
 export function pickLane(accounts, force = null, minLeft = MIN_LEFT) {
   const pool = accounts.map(describeAccount).join(' | ') || 'no Codemagic account configured';
   if (force?.lane === 'github') return { lane: 'github', why: '--ios-on github (pool: ' + pool + ')' };
@@ -78,7 +61,6 @@ export function pickLane(accounts, force = null, minLeft = MIN_LEFT) {
   return { lane: 'github', why: 'GitHub macOS shards instead of queueing: ' + reasons + ' (pool: ' + pool + ')' };
 }
 
-// ---- claims: accounts an earlier call on this machine picked a moment ago (pool-claims.json in the kit folder)
 const claimFile = () => path.join(kitDir(), 'pool-claims.json');
 export function readClaims(now = Date.now()) {
   try { return JSON.parse(fs.readFileSync(claimFile(), 'utf8')).filter((c) => now - Date.parse(c.at) < CLAIM_MS); } catch { return []; }
@@ -90,12 +72,7 @@ export function writeClaim(index, rid, now = Date.now()) {
   } catch { /* the pick still stands; only the double-claim guard is lost */ }
 }
 
-/**
- * Runs fn while holding pool.lock (an exclusive 'wx' file in the kit folder). A lock older than staleMs is a dead owner's
- * and is removed; after waitMs without getting it, or when the folder cannot be written, fn runs unlocked (the claim
- * guard is then best effort, never a reason to fail a QA run). Two waiters that both find the same stale lock can in
- * theory both take it: that needs a crash two minutes earlier and a tie, and costs at most one queued build.
- */
+// A crashed process can leave a stale lock. Simultaneous recovery can queue an extra build.
 export async function withPoolLock(fn, { waitMs = 120000, staleMs = 120000, pollMs = 100 } = {}) {
   const file = path.join(kitDir(), 'pool.lock');
   let fd = null;
@@ -114,10 +91,7 @@ export async function withPoolLock(fn, { waitMs = 120000, staleMs = 120000, poll
   }
 }
 
-/**
- * Reads every account (in parallel; a failing one is marked, not fatal), applies pickLane and, when a Codemagic account
- * is chosen and rid is given, records the claim - all under the pool lock, so a second call at the same moment sees it.
- */
+// Selection and claim must stay under the same lock to prevent concurrent callers picking one account.
 export async function chooseIosLane({ configs, force, log, rid = null, now = Date.now(), quota = Number(process.env.APP_QA_CM_MONTHLY_MINUTES) || MONTHLY_MINUTES, api = (c) => codemagic(c, log), lock = {} }) {
   const decide = async () => {
     const claims = readClaims(now);

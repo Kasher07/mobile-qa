@@ -1,11 +1,4 @@
-// Which flows a change needs. Each platform remembers the content of every app file at its last passing run
-// (last-pass-<platform>.json in the shell cache folder); the files that differ now are matched against the app's
-// .maestro/flows-map.json:
-//   { "ignore": [globs], "all": [globs], "rules": [{ "paths": [globs], "flows": [names] }],
-//     "dark": { "paths": [globs], "flows": [names] } }
-// A changed .maestro/<flow>.yaml selects that flow. A changed file that no rule names, or one under "all", selects
-// every flow (unknown means "could touch anything"). Ignored files (docs, unit tests, web-only code) select nothing.
-// Without a map every change selects every flow.
+// Each platform needs its own baseline because background iOS can finish after Android.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,9 +37,7 @@ const passFile = (appId, platform) => path.join(cacheDir(appId), 'last-pass-' + 
 export function readLastPass(appId, platform) {
   try { return JSON.parse(fs.readFileSync(passFile(appId, platform), 'utf8')).files; } catch { return null; }
 }
-// Background iOS runs in flight. Each run keeps its own pending-ios-<run id>.json (the content it covers, and when); a
-// new call that compares with the newest one (for 90 minutes) does not queue a duplicate Codemagic build. A run removes
-// its own file when it ends. The older single pending-ios.json (no run id) is still read as one entry.
+// Separate pending files keep overlapping background runs from overwriting each other's coverage.
 const pendingFile = (appId, rid) => path.join(cacheDir(appId), rid ? 'pending-ios-' + rid + '.json' : 'pending-ios.json');
 export function readPendingIosAll(appId, now = Date.now()) {
   let names = [];
@@ -78,21 +69,13 @@ export function writeLastPass(appId, platform, files) {
   fs.mkdirSync(cacheDir(appId), { recursive: true });
   fs.writeFileSync(passFile(appId, platform), JSON.stringify({ at: new Date().toISOString(), files }));
 }
-/**
- * Moves a platform's last pass to `files` only if it is still what the run compared against (baseHash = fileMapHash of
- * that base; undefined = a full run, which proves everything and always moves). A run that started from another run's
- * pending content must not move the pass when that run failed or is still going. Returns whether it moved.
- */
+// An incremental result is valid only against its original base, which may still be pending.
 export function moveLastPass(appId, platform, files, baseHash) {
   if (baseHash !== undefined && baseHash !== null && fileMapHash(readLastPass(appId, platform)) !== baseHash) return false;
   writeLastPass(appId, platform, files);
   return true;
 }
 
-/**
- * changed: list of paths, or null (no earlier pass). Returns { light, dark, why } with flow names; empty light and
- * dark = nothing to QA.
- */
 export function selectFlows(map, changed, flowNames, darkDefault = []) {
   const every = { light: [...flowNames].sort(), dark: [...darkDefault] };
   if (changed === null) return { ...every, why: 'no earlier passing run on this machine' };
@@ -123,19 +106,10 @@ export function selectFlows(map, changed, flowNames, darkDefault = []) {
   return { light: [...light].filter((x) => flowNames.includes(x)).sort(), dark: [...dark].filter((x) => flowNames.includes(x)), why: why.length ? why.join(', ') : 'only ignored files changed' };
 }
 
-// ---- deciding whether (and where) device QA is worth running (owner 2026-11-23: no wasted QA minutes)
 
 const isLogicTs = (f) => /\.(ts|mts)$/.test(f) && !/\.test\.(ts|mts)$/.test(f);
 
-/**
- * selectFlows, with one extra input: covered = the set of changed-file candidates a green unit test imports directly
- * (the caller proves "green in this run"). Coverage never turns an unknown file into a skipped one: the map says an
- * unmapped file means every flow, and a file a rule lists keeps its flows on BOTH platforms (iOS runs them at the land
- * step; Hermes on iOS and Android can differ). The only files dropped from the selection are covered plain .ts modules
- * (no JSX, not under "all" or "ignore") that the map names in its explicit "unitOnly" globs (empty or absent by
- * default): for those the unit tests are the check. Returns { android, ios, skipped } (android and ios are selectFlows
- * results, equal today). Without covered, a map, or an earlier pass it is the plain selectFlows result.
- */
+// Hermes behavior can differ across platforms. Only explicitly unit-only modules can skip device coverage.
 export function splitByCoverage(map, changed, flowNames, darkDefault = [], covered = null) {
   const plain = () => { const s = selectFlows(map, changed, flowNames, darkDefault); return { android: s, ios: s, skipped: [] }; };
   if (!covered?.size || !map || changed === null || !map.unitOnly?.length) return plain();
@@ -148,13 +122,7 @@ export function splitByCoverage(map, changed, flowNames, darkDefault = [], cover
   return { android: s, ios: s, skipped };
 }
 
-/**
- * Is something in `changed` (paths since that platform's last pass; null = no pass yet) a risk that only a real iPhone
- * shows? map.ios = { paths: [globs], content: "regex" }: a changed file matching a glob, or whose current text matches
- * the regex (safe-area, NativeTabs, Glass, fonts ...), or a changed .maestro flow. No map.ios = every change counts.
- * Returns the reason (a file name or phrase) or null. Being wrong costs nothing but timing: iOS then runs at the next
- * land/release instead of now, over everything changed since its last pass.
- */
+// Deferring iOS preserves the full change set for the next release check.
 export function iosRisk(map, changed, appDir, lang = 'en') {
   const vi = lang === 'vi';
   if (changed === null) return vi ? 'chưa có lần iOS nào đạt' : 'no earlier iOS pass';
@@ -185,10 +153,6 @@ const PHRASES = {
   },
 };
 
-/**
- * One line saying what was decided and why. d = { androidFlows: [names], ios: { mode: 'run'|'defer'|'none', flows: [names],
- * why }, skipped: [files covered by unit tests], noChange: bool }. Also returns a short parseable code.
- */
 export function describeDecision(lang, d) {
   const t = PHRASES[lang] || PHRASES.en;
   const nA = d.androidFlows.length;

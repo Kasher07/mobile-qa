@@ -1,16 +1,12 @@
-// Maestro flows the widget step (runner/app-widgets.mjs) generates, and its junit. Pure. The iOS flows drive SpringBoard (English iPhone 17 Pro simulator, iOS 26.5) with the
-// labels in LABELS. Three probes (2026-11-26) showed: Maestro sees and taps SpringBoard, but its longPressOn does nothing
-// on the home screen (it works on the lock screen); a zero-length 2.5 s swipe on a dock icon opens the icon menu with
-// "Edit Home Screen"; the lock-screen editor shows "ADD WIDGETS". The steps after the icon menu (Edit > Add Widget >
-// the app's pages) have not run yet: the iOS widget step is unproven (README, "Home-screen widgets").
+// Maestro longPressOn fails on the home screen. A stationary swipe opens the dock icon menu.
 
 export const LABELS = {
-  editHome: 'Edit Home Screen', // icon menu item (seen)
-  edit: 'Edit', // top-left button in jiggle mode (not seen yet)
-  addWidget: 'Add Widget', // Edit menu item and the gallery's button (not seen yet)
-  customize: 'Customize', // lock-screen gallery button (seen)
+  editHome: 'Edit Home Screen',
+  edit: 'Edit',
+  addWidget: 'Add Widget',
+  customize: 'Customize',
   done: 'Done',
-  addLockWidgets: '(?i)add widgets', // lock-screen editor, drawn as ADD WIDGETS (seen)
+  addLockWidgets: '(?i)add widgets',
 };
 
 const q = (s) => JSON.stringify(String(s));
@@ -23,15 +19,10 @@ export function setupFlow(appId, platform) {
   return header(appId) + '- launchApp\n- waitForAnimationToEnd\n' + wait(20000) + (platform === 'ios' ? '- pressKey: home\n' : '');
 }
 
-/** Jiggle mode: hold the first dock icon (a zero-length swipe; longPressOn is ignored there), then "Edit Home Screen". */
 const jiggle = () =>
   `- pressKey: home\n- waitForAnimationToEnd\n- swipe:\n    start: "39%,92%"\n    end: "39%,92%"\n    duration: 2500\n` +
   `- runFlow:\n    when:\n      visible: ${q(LABELS.editHome)}\n    commands:\n      - tapOn: ${q(LABELS.editHome)}\n- waitForAnimationToEnd\n`;
 
-/**
- * Gallery pages of the app, in order: each kind of `plan.ios` (app.json order), each of its families (small, medium,
- * large). Returns [{ name, family, label, index }].
- */
 export function galleryPages(plan) {
   const out = [];
   for (const k of plan.ios || []) for (const f of k.families) out.push({ name: k.name, family: f, label: k.label, index: out.length });

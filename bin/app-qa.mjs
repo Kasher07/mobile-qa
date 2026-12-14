@@ -1,45 +1,5 @@
 #!/usr/bin/env node
-// app-qa: run an Expo app's Maestro flows on real release builds: Android on the GitHub emulator (one job per flow,
-// in parallel) in the public repo Kasher07/mobile-qa, iOS on a Codemagic Mac mini M2 (all flows in one simulator
-// session) or on GitHub Mac shards. Which one: bin/app-qa-pool.mjs asks every Codemagic account (kit folder:
-// codemagic.json, codemagic-2.json, ...) whether it is idle and has minutes left; none does (or none is configured) =
-// GitHub shards, never a queue.
-//
-// Usage: node bin/app-qa.mjs --app <expo project dir> [--changed | --flows a,b [--dark a,b]] [--platforms ios,android]
-//        [--ios background|wait] [--ios-on codemagic|codemagic:<n>|github] [--full] [--out DIR] [--app-id <id>] [--keep]
-//        [--widgets all|Name,...] [--max-min N] [--ios-shards N] [--ios-device iphone|ipad]
-//   --max-min N  (env APP_QA_MAX_MIN) stop this call by itself after N minutes, lock wait included: it cancels its own run, gives the
-//              lock back and exits 2 ("could not check"). A caller that kills the call at its own time limit leaves the run and the
-//              lock behind (PTH 2026-12-03); give N a few minutes less than that limit.
-//   --ios-shards N  (env APP_QA_IOS_SHARDS, default 4) iOS on GitHub: pack the flows into at most N macOS jobs, each booting one
-//              simulator, installing the app once and running its flows one after another (a job of its own per flow paid ~9 min of Mac
-//              setup each, and GitHub starts only ~4 macOS jobs at once). Balanced by the flow durations of the last run (kept in
-//              the kit folder), an even split before that. Codemagic runs every flow in one session and ignores it.
-//   --changed  only the flows the files changed since that platform's last passing run need (.maestro/flows-map.json);
-//              nothing changed that a flow covers = no run at all
-//   --flows    these flows (light), --dark these again in dark mode with the largest text
-//   (neither)  every flow + .maestro/dark-flows.txt (before a store build)
-//   --ios-when risk|always   with --changed and --ios background: "risk" starts iOS now only when something iOS-specific
-//              changed (flows-map.json "ios" rule); otherwise iOS waits for the next call that says "always" (a land step or a
-//              release), which runs every iOS flow for everything changed since iOS last passed. Default always.
-//   --unit-covered a,b   changed files (relative to the app) that a unit test green in this run imports directly: only
-//              those the map names in "unitOnly" are then skipped (see splitByCoverage in bin/app-qa-select.mjs)
-//   --lang vi|en   language of the one-line decision this tool prints
-//   --plan-only   print what would run (flows, lane decision line) and stop: nothing packed, started or written
-//   --ios      background (default): wait for Android only; iOS finishes in a detached process and the next call
-//              prints its result; wait: wait for both (store builds)
-//   --widgets all|Name,...   also put the app's home-screen widgets (expo-widgets in app.json) on the device and photograph
-//              them in light and dark (iOS also Tinted, plus lock-screen widgets, best effort): one extra step per platform
-//              after the app ran once. Alone (no --flows/--changed) it runs only that step. Optional app flows:
-//              .maestro/widgets/setup.yaml (first run of the app) and .maestro/widgets/after.yaml (runs on the screen with
-//              the widgets, e.g. press a widget button and check the app). How: runner/app-widgets.mjs.
-// Speed: a JS-only change (same Expo fingerprint and media files as a build kept on this machine) reuses that build
-// and replaces only the JS (no Xcode/Gradle); --full forces a native build.
-// The app (git-tracked + untracked-not-ignored files, so uncommitted work is tested) is packed, encrypted with a fresh
-// AES-256-GCM key (repo secret APP_QA_KEY / a Codemagic build variable) and uploaded as a temporary release asset:
-// nothing readable of the app stays in the public repo. Exit: 0 passed (or nothing to run), 1 a flow failed, 2 error / no verdict,
-// 75 unavailable (GitHub cannot take the run: no login, workflow off, no runner). Phases: preflight -> dispatch -> wait -> collect
-// (bin/app-qa-phases.mjs); verdicts.json in the out folder keeps every shard verdict.
+// The workflow is public: inputs and results are encrypted with a per-run key, which GitHub and Codemagic both receive (GitHub also holds a shared secret).
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -102,8 +62,7 @@ function parseArgs(argv) {
   return o;
 }
 
-// An error thrown before the main try block (a refused file, a bad app.json, a bad option) is "could not check" (2), never Node's default
-// exit 1, which callers read as "a flow failed" (PTH 2026-12-02: certs/ota-certificate.pem, 13 reds with no flow result).
+// Callers interpret exit 1 as a failed flow, so setup errors need a distinct exit code.
 process.on('uncaughtException', (e) => { console.log('[app-qa] error: ' + (e && e.message ? e.message : e)); process.exit(2); });
 const opts = parseArgs(process.argv.slice(2));
 const started = Date.now();
@@ -128,8 +87,7 @@ let previousIosFailed = false;
 if (!opts.planOnly) {
   for (const entry of readUnseenIosResults(appId)) {
     const r = entry.rec;
-    // A background iOS failure stops this call (exit 1) once, so a verify step or a commit notices it; the iOS
-    // snapshot did not move, so --changed runs those iOS flows again.
+    // A background failure must surface once while leaving the failed changes eligible for retesting.
     if (!r.ok) previousIosFailed = true;
     log('iOS of an earlier call (' + r.at + '): ' + (r.ok ? 'passed' : 'FAILED') + ' - ' + r.outDir);
     for (const l of r.lines || []) log('  ' + l.replace(/^\[app-qa ios\] /, ''));
@@ -142,8 +100,7 @@ const files = execFileSync('git', ['-C', appDir, 'ls-files', '-co', '--exclude-s
   .split('\0').filter((f) => f && fs.existsSync(path.join(appDir, f)));
 // Never ship credentials to a runner, even encrypted: build code there could read them.
 const SECRETISH = /(^|\/)(\.env(\..*)?|.*\.(keystore|jks|p8|p12|pem|key|mobileprovision)|credentials\.json|google-services\.json|GoogleService-Info\.plist|.*service-account.*\.json)$/i;
-// A .pem holding only certificates (no private key) is public by design, e.g. the expo-updates code-signing certificate
-// that the app build must bundle (PTH mobile/certs/ota-certificate.pem): it is not a credential.
+// Public update-signing certificates can share a file extension with private keys.
 const publicCertOnly = (f) => {
   if (!/\.pem$/i.test(f)) return false;
   const text = fs.readFileSync(path.join(appDir, f), 'utf8');
@@ -156,9 +113,6 @@ const toShards = (light, dark) => [...light.map((flow) => ({ flow, pass: 'light'
 const plan = {};
 const covered = opts.unitCovered ? new Set(opts.unitCovered.split(',').filter(Boolean)) : null;
 const decided = { skipped: [], noChange: true, deferred: [], iosWhy: '' };
-// What each platform's plan was compared against (fileMapHash of its base; undefined = a full run, which proves everything).
-// The last pass moves only while it still equals this, so a run that built on another run's pending content cannot move it
-// when that run failed or has not finished.
 const baseHash = {};
 // A gate (--ios wait: land, store build) compares with the last pass only: a hung or killed background run cannot empty its plan.
 const gate = opts.ios === 'wait';
@@ -205,8 +159,7 @@ if (opts.changed) {
 if (opts.planOnly) { log('--plan-only: stopping before anything is packed or started'); process.exit(0); }
 if (!platforms.length) { log('no flow covers what changed: nothing to run (' + Math.round((Date.now() - started) / 100) / 10 + ' s)'); process.exit(previousIosFailed ? 1 : 0); }
 
-// The iOS lane (a Codemagic account or GitHub shards) is picked later, right before the build starts (after the wait for
-// the lock, which can take minutes): until then iOS counts as a GitHub platform.
+// Runner availability can change during the lock wait.
 const cmConfigs = codemagicConfigs();
 const force = parseIosOn(opts.iosOn);
 if (force?.lane === 'codemagic' && !platforms.includes('ios')) log('--ios-on has no effect: no iOS flow to run');
@@ -224,12 +177,10 @@ const useLane = (conf) => {
   iosBackground = !!cmConf && opts.ios === 'background';
 };
 useLane(null);
-// A snapshot says "everything that changed passed": only a --changed or full run, with the default dark pass, earns it.
-// A widgets-only call ran no flow.
+// Partial coverage cannot establish a passing baseline for the next incremental run.
 const savesSnapshot = !opts.flows && !opts.dark && !(opts.widgets && !opts.changed);
 
-// Preflight, before anything is packed, locked or dispatched: a flow file that is missing is "could not check" (2); a GitHub that
-// cannot take the run at all (no login, repo or workflow unreachable or disabled) is "unavailable" (75), never a verdict on the app.
+// Missing flow files are input errors and must fail before dispatch.
 let token = '';
 let remoteProbe = { ok: true };
 try { token = execFileSync('gh', ['auth', 'token', '--user', ACCOUNT], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); } catch (e) { if (ghPlatforms.length) remoteProbe = { ok: false, why: 'no gh login for ' + ACCOUNT + ' (' + String(e.stderr || e.message).split('\n')[0].slice(0, 100) + ')' }; }
@@ -251,21 +202,13 @@ if (!pre.ok) {
 }
 const setSecret = (name, hex) => execFileSync('gh', ['secret', 'set', name, '-R', REPO], { env, input: hex, stdio: ['pipe', 'pipe', 'pipe'] });
 const setKey = (hex) => setSecret('APP_QA_KEY', hex);
-// The long-lived key of the sealed compile caches (cacheKeyHex): the same value every call, so the cache of the last run opens.
-// Without it the workflow builds cold (runner/app-cache.mjs skips), so a failure here is a warning, not an error.
 const setCacheKey = () => { try { setSecret('APP_QA_CACHE_KEY', cacheKeyHex()); } catch (e) { log('WARNING: could not set APP_QA_CACHE_KEY, native builds run without the compile cache: ' + String(e.stderr || e.message).slice(0, 150)); } };
 
-// ---- one call at a time (they share APP_QA_KEY); leftovers of a killed caller are removed first. A background iOS
-// build holds its release only until Codemagic has fetched it (about a minute; longer while Codemagic queues).
+// Concurrent GitHub runs share a single repository key.
 const ageMin = (t) => (Date.now() - Date.parse(t)) / 60000;
-// A full run (native build + 8 flows per platform) takes 40-55 minutes, and app-qa is mostly a background (deep lane)
-// step: the old 10-minute wait turned every call behind a full run into "another app-qa call is still running"
-// (2026-11-27 08:07 and 09:02 in PTH). 25 minutes: the PTH deep step stops the whole call at 75, and a full run behind
-// the wait needs up to 50. APP_QA_LOCK_WAIT_MIN overrides (0 = do not wait).
+// Reserve up to 50 minutes of the caller's 75-minute budget for a full run.
 const LOCK_WAIT_MS = Math.max(0, Number(process.env.APP_QA_LOCK_WAIT_MIN ?? 25)) * 60000;
-// Orphan candidates (tag -> first time seen): a release whose run is gone is deleted only when two polls 30 s apart agree.
-// A call that is cleaning up has deleted its run a moment before it replaces APP_QA_KEY and deletes the release; deleting
-// the release in that gap would let the next call's key be overwritten (2026-11-27).
+// Cleanup can briefly leave a release without a run while the caller still controls the key.
 const ORPHAN_CONFIRM_MS = 30000;
 const orphanSeen = new Map();
 async function sweepAndLock(waitUntil = Math.min(Date.now() + LOCK_WAIT_MS, deadlineAt)) {
@@ -276,8 +219,7 @@ async function sweepAndLock(waitUntil = Math.min(Date.now() + LOCK_WAIT_MS, dead
       if (r.status === 'completed' && ageMin(r.updatedAt) > 30) { try { gh(['run', 'delete', String(r.databaseId), '-R', REPO]); log('deleted leftover run ' + r.displayTitle); } catch { /* gone */ } }
     }
     const active = runs.filter((r) => r.status !== 'completed' && ageMin(r.createdAt) <= 180).map((r) => r.displayTitle);
-    // A release handed to a background iOS process (title ends in 'ios-background') needs no lock: iOS has its own key
-    // copy on Codemagic and the process deletes it; only GitHub runs share APP_QA_KEY.
+    // Codemagic has its own key copy and can continue after the GitHub lock is released.
     const relAge = (x) => (Date.now() - releaseTime(x)) / 60000; // publishedAt: createdAt is the commit's date
     const allRels = JSON.parse(gh(['release', 'list', '-R', REPO, '-L', '100', '--json', 'tagName,createdAt,publishedAt,name']));
     const orphans = new Set(orphanedLocks(allRels, runs, Date.now(), { runsLimit: 50 }));
@@ -298,10 +240,7 @@ async function sweepAndLock(waitUntil = Math.min(Date.now() + LOCK_WAIT_MS, dead
   }
 }
 
-// sweepAndLock only looks: two calls that waited for the same previous call both saw the repo free at one poll and both
-// went on (2026-11-27, aq-20261127091937-6f7c and aq-20261127091946-f164, 9 s apart); the later APP_QA_KEY overwrote the
-// earlier one and that run could not decrypt its app. The release is the lock: create it, then only the oldest app-qa
-// release holds the repo (lockHolder); any other call deletes its own release and waits again. The key is set after this.
+// Multiple callers can observe a free repository simultaneously. Only the oldest release may set the shared key.
 async function acquireLock(createRelease) {
   const waitUntil = Math.min(Date.now() + LOCK_WAIT_MS, deadlineAt); // one deadline for every retry
   const holderNow = async () => {
@@ -315,10 +254,10 @@ async function acquireLock(createRelease) {
   for (;;) {
     await sweepAndLock(waitUntil);
     createRelease();
-    // Asked twice, 3 s apart: a release published a moment before ours may not be in the first list yet.
+    // The first listing can omit a recently published competing release.
     let holder = await holderNow();
     if (holder === null || holder === tag) { await sleep(3000); holder = await holderNow(); }
-    if (holder === null || holder === tag) return; // ours, or the list never showed it: the old behaviour
+    if (holder === null || holder === tag) return;
     log('another app-qa call took the repo at the same moment (' + holder + '), waiting');
     try { gh(['release', 'delete', tag, '-R', REPO, '--cleanup-tag', '-y']); } catch (e) { throw new Error('could not give the app-qa lock back: ' + String(e.stderr || e.message).slice(0, 150)); }
     if (Date.now() >= waitUntil) throw new Error('could not take the app-qa lock (' + holder + ' holds it)');
@@ -339,7 +278,6 @@ fs.writeFileSync(path.join(work, 'app.tgz.enc'), seal(key, fs.readFileSync(path.
 fs.rmSync(path.join(work, 'app.tgz'));
 log(files.length + ' files packed');
 
-// ---- reuse an earlier release build when only JS changed
 const fp = opts.full ? null : nativeFingerprint(appDir);
 const sk = shellKey(fp, mediaHash(appDir, files));
 const reuse = [];
@@ -361,15 +299,11 @@ const keepShell = (platform, tgz) => {
 let runId = null;
 let dispatched = false;
 let cmBuildId = null;
-// handedOff: the iOS half belongs to the detached background process (it deletes the release). cmDone: the foreground
-// Codemagic build finished, so cleanup has nothing to cancel; the release is still this call's to delete. One flag for both
-// left the release (the lock) behind after every foreground Codemagic run, and the next call waited 25 min and gave up
-// (PTH deep lane 2026-12-01: b540181b, 55e589f7 "exit 75", lock app-qa-aq-20261201033135-5f65 kept for 2 h).
+// Finishing a foreground build ends cancellation duties but leaves release cleanup with this process.
 let handedOff = false;
 let cmDone = false;
 let ghDoneFile = null;
-// keySet: this call put its key in APP_QA_KEY. lockGiven: it gave the lock away (release renamed '... ios-background'),
-// so another call may own APP_QA_KEY now. cleanup replaces the key only when both say it is still ours.
+// After handoff the shared key may belong to another call.
 let keySet = false;
 let lockGiven = false;
 let renamePending = false;
@@ -377,17 +311,10 @@ const giveLock = () => {
   try { gh(['release', 'edit', tag, '-R', REPO, '--title', tag + ' ios-background']); lockGiven = true; } catch { /* the lock then waits for it */ }
 };
 let cm = null;
-// nonGreen: the call did not end green (a red flow, no verdict, an error, an interruption): the logs of the jobs that did not succeed
-// are downloaded into outDir/job-logs before the run is deleted, and the run is kept when they could not be (2026-12-08: three iOS runs
-// with lost shards were deleted with nothing to read). redShards: the names of the iOS shard jobs that hold a flow without a green verdict.
+// A successful iOS job can hide failed flows, so preserve its logs alongside failed jobs.
 let nonGreen = false;
 let redShards = [];
 const findRun = () => JSON.parse(gh(['run', 'list', '-R', REPO, '-w', WORKFLOW, '-L', '20', '--json', 'databaseId,displayTitle'])).find((x) => x.displayTitle === rid)?.databaseId ?? null;
-/**
- * Downloads the logs of the jobs that did not succeed (and of the iOS shards that hold a red or verdict-less flow) of the run into
- * outDir/job-logs/<job>.log. A job GitHub never started has no log: its annotation is written instead. Resolves true when every
- * wanted log (or the reason there is none) was written, false when a download failed (the caller then keeps the run).
- */
 async function saveJobLogs() {
   const view = JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'jobs']));
   const wanted = evidenceJobs(view.jobs, redShards);
@@ -426,7 +353,7 @@ function cleanup() {
           gh(['run', 'cancel', String(runId), '-R', REPO]);
           for (let t = 0; t < 24 && JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'status'])).status !== 'completed'; t++) await sleep(5000);
         }
-        // Evidence first: a run that did not end green is deleted only once the logs of its failed / cancelled / red-shard jobs are on disk.
+        // Keep the remote run available if local log collection fails.
         if (nonGreen && !(await saveJobLogs())) {
           log('run KEPT (job logs could not be downloaded; the sweep of a later call removes it after 30 min): https://github.com/' + REPO + '/actions/runs/' + runId);
         } else {
@@ -435,25 +362,18 @@ function cleanup() {
         }
       } catch { log('could not delete the run; the next app-qa call removes it: https://github.com/' + REPO + '/actions/runs/' + runId); }
     } else if (dispatched && !runId) log('run of ' + rid + ' not found; the next app-qa call removes it');
-    // The key is replaced BEFORE the release goes: the release is the lock (sweepAndLock), so a waiting call takes over
-    // the moment it is deleted and sets its own key; replacing ours after that overwrote the next call's key and its app
-    // could not be decrypted (2026-11-27, aq-20261127091946-f164: "unable to authenticate data").
-    // Only our own key is replaced: a call that never set it (killed or timed out while waiting) or that already gave the
-    // lock away would overwrite the key of the call running now (review 2026-11-27).
+    // Deleting the release lets another caller set its key immediately. Rotate ours only while holding the lock.
     if (keySet && !lockGiven) { try { setKey(randomBytes(32).toString('hex')); } catch (e) { log('WARNING: could not replace APP_QA_KEY: ' + String(e.stderr || e.message).slice(0, 150)); } }
     // The background iOS process deletes the release once Codemagic has fetched it.
     if (!handedOff) { try { gh(['release', 'delete', tag, '-R', REPO, '--cleanup-tag', '-y']); log('release deleted'); } catch { /* never created, or already gone */ } }
     fs.rmSync(work, { recursive: true, force: true });
-    // The background iOS process may delete the release now.
     if (ghDoneFile) { try { fs.writeFileSync(ghDoneFile, ''); } catch { /* it waits, then gives up */ } }
   })();
   return cleaning;
 }
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) process.on(sig, () => { log('interrupted, cleaning up'); nonGreen = true; cleanup().finally(() => process.exit(2)); });
 
-// GitHub cancels a hosted job it cannot give a runner after ~15 minutes (not this tool: 2026-12-08, runs 2 and 3). The tool keeps
-// waiting for the verdict: it says "queued, no runner" while a job waits and re-runs the jobs GitHub gave up on (gh run rerun
-// --failed), at most APP_QA_RERUNS times (default 3) and while the run is younger than APP_QA_QUEUE_BUDGET_MIN (default 100).
+// GitHub can cancel queued jobs after about 15 minutes without assigning a runner.
 const MAX_RERUNS = Math.max(0, Number(process.env.APP_QA_RERUNS ?? 3));
 const QUEUE_BUDGET_MIN = Math.max(1, Number(process.env.APP_QA_QUEUE_BUDGET_MIN ?? 100));
 async function waitGithub() {
@@ -470,8 +390,7 @@ async function waitGithub() {
       v = JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'status,conclusion,jobs']));
       apiErrors = 0;
     } catch (e) {
-      // GitHub answers 5xx now and then: keep waiting rather than throwing the run away. 60 x ~40 s = ~40 min: the 2026-12-04 Actions
-      // incident answered 502 on this call for 14 min and the old limit of 20 threw away a 40-minute PTH store-gate run.
+      // Extended API outages can outlast several polls while the remote jobs continue.
       if (++apiErrors > 60) throw e;
       log('GitHub API error while polling (' + String(e.stderr || e.message).split('\n')[0].slice(0, 120) + '), retrying');
       await sleep(30000);
@@ -519,9 +438,7 @@ async function waitGithub() {
         }
       }
       const outside = noRunner.length ? null : cancelledFromOutside(v); // a job GitHub gave no runner is not an outside cancel
-      // Cancelled from outside, or a job that hit its timeout (GitHub says "cancelled" too): whatever the shards sealed is still
-      // downloaded and read; a flow without a junit.xml is "no verdict" (exit 2), never a pass. The shard's own deadline
-      // (runner/app-ios-seq.sh) makes the Seal step upload real content before the job timeout.
+      // Even a cancelled job can contain sealed verdicts for completed flows.
       if (outside) log(outside + ' (run ' + runId + '); reading the results that exist');
       for (const j of timedOutJobs(v)) log(j.name + ': hit its timeout; reading the results that were sealed');
       // Where the time went, per job and step (the run itself is deleted afterwards).
@@ -557,7 +474,6 @@ let flowNone = 0;
 let iosGroupsDone = [];
 try {
   await acquireLock(() => gh(['release', 'create', tag, path.join(work, 'app.tgz.enc'), ...reuse.map((p) => path.join(work, 'shell-' + p + '.tgz.enc')), '-R', REPO, '--title', tag, '--notes', 'Temporary encrypted input of an app-qa run; deleted when the run ends.', '--prerelease']));
-  // This call holds the lock now: nothing an earlier call left in outDir may be read as this run's result.
   const stale = clearStaleResults(outDir);
   if (stale.length) log('removed ' + stale.length + ' result entries of an earlier run from ' + outDir);
   if (platforms.includes('ios')) {
@@ -635,12 +551,7 @@ try {
     // A passing --flows / --widgets run (no snapshot) still exits 0.
     if (ok && savesSnapshot && !moveLastPass(appId, p, current, baseHash[p])) log(p + ': last pass not moved (another run changed it meanwhile); the next --changed run covers the difference');
   }
-  // 1 when any flow is red, 2 when any has no verdict (no junit.xml: the shard never sealed, timed out, or did not run), else 0.
-  // The store gate: a full run (no --flows / --changed / widgets-only) needs EVERY Maestro flow green; a flow that is absent from the
-  // verdicts is a hole in the gate (exit 2), never a pass.
-  // The gate is strict (a hole = exit 2) for a run that claims to be one: all flows, the default dark pass, iOS in this call. A run that
-  // opts out (--dark X|none, or iOS left to the background: README, `--ios wait` is the gate) is not a gate: its verdicts decide the exit,
-  // and verdicts.json says gateComplete:false so nothing mistakes it for a store pass.
+  // Only a complete foreground run with the default dark pass can certify a store release.
   const fullRun = !opts.flows && !opts.changed && !wplan;
   const optedOut = !!opts.dark || iosBackground;
   const gateFacts = { flowNames, darkFlows: darkDefault, platforms: platforms.filter((x) => !(x === 'ios' && iosBackground)), verdicts: allVerdicts };
@@ -648,7 +559,6 @@ try {
   const gateMissing = optedOut ? [] : gateHoles;
   if (gateHoles.length) log('store gate: ' + (optedOut ? 'NOT a gate run (--dark / background iOS), not green: ' : 'not green: ') + gateHoles.join(', '));
   try { fs.writeFileSync(path.join(outDir, 'verdicts.json'), JSON.stringify({ verdicts: allVerdicts, gateComplete: fullRun && !gateHoles.length, gateMissing: gateHoles, phasesMs: clock.summary() }, null, 1)); } catch { /* folder gone */ }
-  // 1 when any flow is red, 2 when any has no verdict or the full gate has a hole, 75 when GitHub gave no runner and nothing ran, else 0.
   code = finalExitCode({ red: flowRed, noVerdict: flowNone, gateMissing: gateMissing.length, unavailable: runnerGaveUp, ran: allVerdicts.some((v) => v.verdict !== 'no verdict') });
   nonGreen = code !== 0;
   log('verdicts: ' + flowRed + ' red, ' + flowNone + ' no verdict -> exit ' + code);

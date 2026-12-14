@@ -1,9 +1,6 @@
 name: mobile-qa
 run-name: ${{ inputs.request_id }}
 
-# Real-phone screenshots for KIT: iOS Simulator Safari (macOS runner) and Android emulator Chrome (Linux runner).
-# Public repo = standard runners are free and unlimited. Triggered only by bin/mobile-qa.mjs (workflow_dispatch);
-# inputs reach scripts through env, never through shell interpolation. Actions are pinned to commit SHAs.
 on:
   workflow_dispatch:
     inputs:
@@ -137,8 +134,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      # The AVD snapshot is saved right after it is created (clean), never after browsing real sites.
-      # Private runs neither restore nor save the shared AVD cache (it must not carry state between a private run and others).
+      # Shared snapshots must never contain browsing state or private sessions.
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: avd-cache
         if: inputs.private_job == ''
@@ -181,7 +177,7 @@ jobs:
           disable-animations: true
           script: |
             node runner/android.mjs
-      # The emulator package download from Google fails now and then ("Error on ZipFile unknown archive"): one retry.
+      # Google's emulator download can return an incomplete zip.
       - name: Chrome on Android emulator (retry after a setup failure)
         if: inputs.private_job == '' && steps.emu1.outcome == 'failure'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2

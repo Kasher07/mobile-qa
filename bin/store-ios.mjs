@@ -1,22 +1,5 @@
 #!/usr/bin/env node
-// Store build of an Expo app for iOS (or Android, --platform android) without EAS's cloud builders (for when the EAS free
-// plan's builds run out):
-// "eas build --local" + "eas submit" on a hosted Mac, signed with the credentials stored on EAS and uploaded to App Store
-// Connect (TestFlight) with the App Store Connect key stored on EAS.
-//
-//   EXPO_TOKEN=... node bin/store-ios.mjs --app <expo project dir> [--platform ios|android] [--no-submit] [--profile production] [--lane auto|github|codemagic]
-//                                         [--github-queue-min 15] [--xcode 27.1] [--out DIR]
-//
-// Lanes: GitHub Actions (workflow eas-store-ios on the xcode-27 image, free on this public repo, but the preview image can
-// queue) and Codemagic (workflow eas-store-ios, Mac mini M2, free 500 min/month; of the accounts in the kit folder (README),
-// the one with the most free minutes left). Android runs only on Codemagic (workflow eas-store-android): it is built, not
-// submitted; the signed .aab comes back sealed and lands as <out>/app.aab, for the app's own Play upload. iOS --no-submit
-// (Codemagic only) skips "eas submit" (its queue on Expo's servers took 75-85 min on 2026-12-01, paid in Codemagic
-// minutes) and brings the signed .ipa back the same way, as <out>/app.ipa, for an App Store Connect upload of its own.
-// auto: GitHub first; a job no runner picked up within --github-queue-min minutes is cancelled and Codemagic takes over.
-// The app (git-tracked + untracked-not-ignored files) travels encrypted (AES-256-GCM, a fresh key per call) as a temporary
-// release asset "store-<time>", deleted once the build has fetched it; the GitHub repo secrets STORE_KEY and EXPO_TOKEN
-// exist only during the run. Exit: 0 built and submitted, 1 the build or the submission failed, 2 error before a build ran.
+// Direct upload avoids spending Codemagic build minutes waiting in the EAS submission queue.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -63,11 +46,6 @@ export function codemagicMinutesLeft(user) {
   return Math.floor((limit - used) / 60);
 }
 
-/**
- * The Codemagic account with the most free minutes left (minutesOf(conf) answers a number, or null when the answer has no
- * usage). An account whose answer failed or had no usage is used only when no account answered a number. Returns
- * { conf, left } or null when there is no account.
- */
 export async function pickCodemagicAccount(confs, minutesOf, log = () => {}) {
   let best = null;
   for (const conf of confs) {
@@ -169,7 +147,7 @@ async function main() {
         if (acts.some((s) => /Fetch and decrypt/.test(s.name) && s.status === 'success')) dropRelease();
         if (['finished', 'failed', 'canceled', 'timeout', 'skipped'].includes(b.status)) {
           result = b.status === 'finished' ? 'ok' : 'failed';
-          // A script step keeps its log on its subaction (logUrl on the step itself is empty, 2026-12-08), read with the token.
+          // Codemagic exposes script logs on the subaction while the step log URL is empty.
           for (const s of acts) for (const x of [s, ...(s.subactions || [])]) if (x.status === 'failed' && x.logUrl) {
             try { fs.writeFileSync(path.join(outDir, 'codemagic-' + s.name.replace(/\W+/g, '-') + '.log'), await (await fetch(x.logUrl, { headers: { 'x-auth-token': conf.token } })).text()); } catch {}
           }
@@ -181,7 +159,7 @@ async function main() {
               if (!art) throw new Error('no sealed .aab among the artefacts');
               const r = await fetch(art.url, { headers: { 'x-auth-token': conf.token } });
               if (!r.ok) throw new Error('HTTP ' + r.status);
-              // Codemagic hands the artefacts back as one zip (mobile-qa_<n>_artifacts.zip holding sealed/store-*.enc, 2026-12-08).
+              // Codemagic bundles the encrypted store artifacts in a single zip.
               const got = path.join(work, path.basename(art.name));
               fs.writeFileSync(got, Buffer.from(await r.arrayBuffer()));
               if (got.endsWith('.zip')) {

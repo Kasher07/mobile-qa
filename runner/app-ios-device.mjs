@@ -6,9 +6,7 @@ export function checkIosDevice(family) {
   return family;
 }
 
-// A foldable or dual-screen simulator ("iPhone Duo" on the iOS 27.2 runtime of Codemagic's Xcode, 2026-12-11) is not the phone the flows
-// are written for: its 1398x2034 screen lays the app out with the tab bar at the side, an edge swipe opens Control Center over the app,
-// and the screen recording of flow 01 could not start. It is chosen only when no other iPhone exists in any runtime.
+// Foldables can move the tab bar and intercept edge swipes intended for phone layouts.
 const FOLDABLE = /\b(?:Duo|Fold|Flip|Dual)\b/i;
 
 export function selectSimulator(devices, family = 'iphone') {

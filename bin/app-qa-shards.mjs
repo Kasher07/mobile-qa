@@ -1,6 +1,4 @@
-// Packs the iOS flows of a GitHub run into a few shards (one macOS job each: boot, install and driver start are paid once per
-// shard, not once per flow) and remembers how long each flow took, so the next run can balance the shards by duration.
-// Used by bin/app-qa.mjs (the Codemagic lane runs every flow in one session and needs none of this).
+// Grouping flows amortizes simulator setup across the limited macOS runner pool.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -21,13 +19,6 @@ const keyOf = (s) => s.pass + ':' + s.flow;
 /** Seconds a flow with no recorded duration is planned at when no flow has one either (a first run): the widget step is far longer than a flow. */
 export const DEFAULT_SECONDS = { light: 120, dark: 120, widgets: 900 };
 
-/**
- * Splits shards ({flow, pass}) into at most n groups of about equal duration (longest first, each into the lightest group:
- * LPT). times: { 'light:flow': seconds } of an earlier run; a flow without a time counts as the mean of the known ones, or the
- * seeded DEFAULT_SECONDS of its pass when none is known (the widget step, which has no recorded time, is never planned like a flow).
- * The widget step (pass "widgets") gets a shard of its own when there are other flows and more than one shard. Inside a group the planned order is kept (runner/app-ios-seq.sh runs light flows, the widget
- * step, then dark flows anyway). Empty groups are never returned.
- */
 export function packShards(shards, n, times = {}) {
   const widgets = shards.filter((s) => s.pass === 'widgets');
   if (widgets.length && widgets.length < shards.length && n > 1) {
@@ -47,11 +38,7 @@ export function packShards(shards, n, times = {}) {
   return groups.filter((g) => g.items.length).map((g) => g.items.sort((a, b) => a.i - b.i).map((x) => x.s));
 }
 
-/**
- * Seconds one Maestro run of a flow may take on the iOS Simulator: 2.5 times the duration the flow passed in before (recorded by
- * recordFlowTimes), never below the floor (480 s) and never above the cap (1200 s). A flow with no recorded time gets the floor.
- * 2026-12-08: 01-doc-danh-dau-ghi-chu (380 s recorded) was killed twice at the flat 480 s and ended "infra: timeout".
- */
+// Slow flows need headroom for variation in simulator speed.
 export const FLOW_TIMEOUT_FLOOR_S = 480;
 export const FLOW_TIMEOUT_CAP_S = 1200;
 export const FLOW_TIMEOUT_FACTOR = 2.5;
@@ -60,7 +47,6 @@ export function flowTimeoutSeconds(recorded, { floor = FLOW_TIMEOUT_FLOOR_S, cap
   return Math.min(cap, Math.max(floor, t > 0 ? Math.round(t * factor) : floor));
 }
 
-/** Packed groups with a "timeout" (seconds) on every flow whose time is known and needs more than the floor (runner/app-ios-seq.sh reads it). */
 export const withFlowTimeouts = (groups, times = {}) => groups.map((g) => g.map((s) => {
   const t = flowTimeoutSeconds(times[keyOf(s)]);
   return s.pass !== 'widgets' && t > FLOW_TIMEOUT_FLOOR_S ? { ...s, timeout: t } : s;
@@ -92,10 +78,7 @@ export function junitTimes(xml) {
   return out;
 }
 
-/**
- * After a run: stores each passed flow's duration (the mean of the last two runs, so one slow runner does not skew the next
- * packing). Best effort; the folder layout is <outDir>/<platform>-<pass>-<flow>/junit.xml. Returns the number of flows stored.
- */
+// Smoothing limits the effect of a single slow runner on future shard assignments.
 export function recordFlowTimes({ appId, platform, outDir, shards, file = timesFile(appId) }) {
   let all = {};
   try { all = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* first run */ }

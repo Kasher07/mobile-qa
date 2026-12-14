@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# One shard: boots the selected iOS simulator, installs the prepared release .app and runs one Maestro flow
-# (FLOW, name without .yaml) in light mode, or with PASS=dark in dark mode at the largest accessibility text size.
-# Records app size and the iCloud backup exclusion of the app's Bible folder. Results in out/ios-<pass>-<flow>.
-# PASS=widgets: the widget step instead of a flow (runner/app-widgets.mjs).
 set -uo pipefail
 [[ "${FLOW:-}" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad FLOW"; exit 1; }
 PASS="${PASS:-light}"; [[ "$PASS" =~ ^(light|dark|widgets)$ ]] || { echo "bad PASS"; exit 1; }
@@ -25,9 +21,7 @@ fi
 xcrun simctl install "$UDID" "$APP"
 # The workflow warmed the simulator's TLS trust in the background after boot; wait for it (at most 2 min).
 for _ in $(seq 1 60); do [ -f "$RUNNER_TEMP/warm" ] && break; sleep 2; done
-# The verdict travels in junit.xml, which bin/app-qa-lib.mjs summarize reads: a failed flow is a test result, not a broken
-# run, so the step passes and GitHub sends no "workflow run failed" mail (about 50 such mails in November, 2026-11-27).
-# No junit.xml means Maestro or the widget step itself broke: that stays a failed step.
+# JUnit carries flow failures. Missing JUnit means the runner itself needs investigation.
 verdict() { if [ -s "$OUT/junit.xml" ]; then [ "$1" = 0 ] || echo "flow failed: verdict in junit.xml"; exit 0; fi; exit "$1"; }
 status=0
 if [ "$PASS" = widgets ]; then

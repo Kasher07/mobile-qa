@@ -1,6 +1,4 @@
-// Private mode (qa-agent sites): the job (site origin, paths, session cookies of that host) and every result are
-// AES-256-GCM sealed with a per-call key held in the repo secret PRIVATE_QA_KEY, because this repo is public.
-// Format: IV(12) | tag(16) | ciphertext. The additional data binds a blob to its run id (and platform for results).
+// Public artifacts require encryption. Additional authenticated data binds each blob to its run and results to their platform.
 import { execFileSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -41,9 +39,7 @@ const hostOk = (h) =>
 
 export class PrivateInputError extends Error {}
 
-// Git Bash on Windows rewrites an argument that starts with "/" into a path under its install folder
-// ("/admin" arrives as "C:/Program Files/Git/admin", and a shell in between may split it at the space). Undo that,
-// so "--private /admin /admin/users" works from the shell every KIT session uses (2026-11-21: the first run by hand failed).
+// Git Bash can expand root-relative paths into Windows installation paths and split them at spaces.
 export function gitBashPaths(args, root = process.env.EXEPATH || 'C:/Program Files/Git') {
   const norm = (s) => String(s).replace(/\\/g, '/');
   const r = norm(root).replace(/\/(?:bin|usr\/bin|mingw64\/bin)\/?$/i, '').replace(/\/+$/, '');
@@ -115,9 +111,7 @@ export function cookiesFor(state, host, now = Date.now()) {
 
 export const isMintedState = (state) => !!(state && state.kitqa && state.kitqa.kind === 'minted');
 
-// A flow's start is a path on the site, checked with the same rules as the plain paths.
-// minted: the kit-qa storage state says kitqa.kind === 'minted' (a session minted for one check): that alone makes the run write-protected,
-// so dropping the KITQA_NO_WRITES variable changes nothing.
+// Minted sessions must remain write-protected even when the environment flag is missing.
 export function privateFlows(baseRaw, doc, { minted = false } = {}) {
   return parseFlows(doc, {
     noWrites: minted === true || process.env.KITQA_NO_WRITES === '1', // kit-qa --mint sets it; the flag then travels inside the sealed steps too
@@ -151,16 +145,14 @@ export function buildJob(env, rawPaths, readState = (f) => JSON.parse(fs.readFil
 
 export function validateJob(job) {
   if (!job || job.v !== 1) throw new Error('bad job');
-  const t = checkPrivateTarget(job.base, job.paths, { allowEmpty: !!job.flows }); // the runner re-checks what it was sent
+  const t = checkPrivateTarget(job.base, job.paths, { allowEmpty: !!job.flows });
   if (job.flows) privateFlows(job.base, job.flows);
   const cookies = cookiesFor({ cookies: (job.cookies || []).map((c) => ({ ...c, domain: (c.hostOnly ? '' : '.') + c.domain })) }, t.host);
   if (!cookies.length) throw new Error('job has no cookies for its host');
   return { ...job, base: t.origin, host: t.host, paths: t.paths, cookies, urls: t.paths.map((p) => t.origin + p) };
 }
 
-// ---- runner side
-// null when this is not a private run. Needs PRIVATE_JOB (sealed), PRIVATE_RID, PRIVATE_QA_KEY from the step env.
-// The key and the sealed job are taken out of the environment at once, so child processes (axe, xcrun, adb, ...) never see them.
+// Secrets are removed from env so spawned child processes never inherit them.
 export function takeSecrets(env = process.env) {
   const got = { job: env.PRIVATE_JOB, key: env.PRIVATE_QA_KEY };
   delete env.PRIVATE_JOB;
@@ -184,8 +176,7 @@ export function cookieTargetOk(currentUrl, base) {
   }
 }
 
-// Android guard: a request is blocked when it is a same-origin write.
-// Same host name (any port or scheme): used by the Android write guard and the WebSocket guard alike.
+// Host matching covers alternate ports and schemes for both HTTP and WebSocket guards.
 export function sameHost(url, base) {
   try {
     return new URL(url).hostname === new URL(base).hostname;
@@ -241,8 +232,7 @@ export const toPlaywrightCookies = (job) =>
 export const toWebDriverCookies = (job) =>
   job.cookies.map((c) => ({ name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly, sameSite: c.sameSite, ...(c.expires > 0 ? { expiry: c.expires } : {}) }));
 
-// Log lines a private run may print: page numbers, timings and device names only. Everything else is dropped, so no URL,
-// host, cookie, console text or page text can reach the public log, whatever the runner code prints.
+// Arbitrary runner output can leak private URLs, cookies or page text into public logs.
 const ALLOWED = [
   /^\[\d+\/\d+\]\s*$/,
   /^\s+\d+s (loaded|probed|screen \d+)$/,

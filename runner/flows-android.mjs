@@ -1,9 +1,4 @@
-// Flow steps on Chrome for Android (Playwright's Android API). Taps and swipes are real touches: Android's own input system
-// (adb shell input, injected below the browser, the path a finger takes), so Chrome shows the soft keyboard and the browser bars react.
-// (Playwright's own device.input needs a driver apk the emulator image does not have, so the shell command is used.) Because adb works in
-// screen pixels, the page-to-screen offset is measured before each touch with a transparent overlay that swallows one tap
-// (the page never receives it). Text is typed with DevTools key events after a real tap focused the field (not through the
-// keyboard app). Back is the hardware Back key. Forward has no hardware key: DevTools history. Scroll to/by is a script scroll.
+// Uses ADB because the Playwright driver APK is unavailable; input injection also exercises the soft keyboard and browser bars like physical touches.
 import fs from 'node:fs';
 import path from 'node:path';
 import { probe, withTimeout } from './lib.mjs';
@@ -28,8 +23,7 @@ export async function keyboardUp(sh) {
   return /mInputShown=true/.test(await sh(KEYBOARD_CMD).catch(() => ''));
 }
 
-// Screen pixels of the page origin: tap the centre of the screen once, under a transparent overlay that eats the tap, and
-// compare where the page saw it (CSS px) with where adb sent it (screen px).
+// The overlay absorbs the calibration tap so measuring the browser offset cannot activate page controls.
 async function calibrate(env) {
   const { page, sh } = env;
   const m = /(\d+)x(\d+)/.exec(await sh('wm size | tail -1'));
@@ -110,8 +104,7 @@ async function aim(l) {
 async function realTap(env, l, { editable = false, holdMs = 0 } = {}) {
   let a = await aim(l);
   let pre = '';
-  // With the keyboard up Chrome shrinks and pans the visual viewport, so page coordinates no longer map one-to-one to the screen
-  // (measured: a tap on a button above the keyboard missed). A user closes the keyboard to reach a button (Back closes it first).
+  // The keyboard pans and shrinks Chrome's visual viewport, shifting tap coordinates.
   if (!editable && (a.pan || a.frac < 0.6) && (await keyboardUp(env.sh))) {
     await env.sh('input keyevent KEYCODE_BACK');
     await wait(env.page, 700);
@@ -325,8 +318,7 @@ export async function runFlowAndroid(env, flow, { log = () => {}, showLabels = t
       rec.error = String((e && e.message) || e).split('\n')[0].slice(0, 300);
       failed = true;
       if (/did not finish/.test(rec.error)) {
-        // The timed-out step is still running: close its page (its pending commands then fail) and wait for it to end, so it
-        // cannot keep typing or tapping into the next flow.
+        // A timed-out command can still affect the next step until its page closes.
         await env.page.close({ runBeforeUnload: false }).catch(() => {});
         await Promise.race([work.catch(() => {}), new Promise((r) => setTimeout(r, 10000))]);
         env.dead = true;

@@ -1,7 +1,4 @@
-# iOS side of app-qa on a Codemagic Mac mini M2 (free personal plan: 500 min/month and one build at a time, per account; bin/app-qa-pool.mjs picks the account). Started only
-# through the Codemagic API by bin/app-qa.mjs, with ASSET_TAG, APP_ID, APP_QA_KEY, REUSE and SHARDS as build
-# variables. Same recipe and encryption as .github/workflows/app-qa.yml, but every iOS flow runs on one simulator in
-# one Maestro session: a GitHub shard paid ~9 min of Mac setup, boot and driver start per flow (2026-11-23).
+# Sharing one simulator session amortizes boot and driver startup across flows.
 workflows:
   app-qa-ios:
     name: app-qa iOS
@@ -73,11 +70,7 @@ workflows:
     artifacts:
       - sealed/*.enc
 
-  # Store build of an Expo app (iOS): the second lane of bin/store-ios.mjs, when GitHub has no xcode-27 runner free. Build
-  # variables: ASSET_TAG (store-*), APP_QA_KEY, EXPO_TOKEN, PROFILE. Same recipe as .github/workflows/eas-store-ios.yml; the
-  # Codemagic log is private to the account, so the build and submit output is printed only on a failure (last 80 lines).
-  # The local-build dir is $HOME/eas-build, a real path: under /tmp (a symlink to /private/tmp on macOS) expo-widgets wrote
-  # /tmp/... imports that Metro, working in /private/tmp/..., could not resolve (2026-12-08, PthMagazine.tsx).
+  # Metro resolves /tmp to /private/tmp while expo-widgets preserves the symlink in generated imports.
   eas-store-ios:
     name: EAS local store build (iOS)
     instance_type: mac_mini_m2
@@ -120,9 +113,6 @@ workflows:
     artifacts:
       - sealed/*.enc
 
-  # Store build of an Expo app (Android): bin/store-ios.mjs --platform android. Build variables as eas-store-ios. Builds and
-  # signs the .aab with the keystore stored on EAS (eas build --local); no submit: the .aab comes back sealed with APP_QA_KEY
-  # (sealed/store-android.enc, nothing readable in the artefacts) and the client uploads it to Play itself.
   eas-store-android:
     name: EAS local store build (Android)
     instance_type: mac_mini_m2

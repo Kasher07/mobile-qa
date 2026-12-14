@@ -1,5 +1,4 @@
-// Safari on the iOS Simulator: safaridriver (WebDriver) navigates and scrolls, simctl screenshots the whole
-// device screen (Safari bars and notch included). Falls back to simctl openurl + one screenshot if WebDriver fails.
+// Device screenshots include Safari's bars and the notch.
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -72,9 +71,7 @@ let dev = candidates[0];
 let shotsTaken = 0;
 function shot(file) {
   const p = path.join(OUT, file);
-  // execFileSync blocks the event loop: a hung simctl must end by itself, never hold the job. The FIRST simctl call after boot can take
-  // over a minute on a hosted Mac (a 30 s limit ended in ETIMEDOUT at the first screenshot): 90 s for the first, 45 s for the rest,
-  // and one retry that is written in the notes.
+  // Synchronous simctl blocks the event loop and needs its own timeout. The first call after boot can exceed a minute.
   const limit = shotsTaken === 0 ? 90000 : 45000;
   for (let attempt = 1; ; attempt++) {
     try {
@@ -92,8 +89,7 @@ function shot(file) {
   return file;
 }
 
-// Safari's first-run tips (iOS 26: "View Bookmarks, Share Menu, and Open Tabs") cover the page; AXe reads the
-// accessibility tree and taps the tip's Close button. Only buttons near a tip text are tapped, never page content.
+// Safari's native first-run tips obscure the page outside the DOM.
 let axe = null;
 try {
   run('sh', ['-c', 'command -v axe']);
@@ -164,7 +160,7 @@ async function wd(method, p, body, attempt = 0, timeoutMs = 120000) {
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
-    // safaridriver drops a connection now and then ("fetch failed"): retry the same command twice.
+    // SafariDriver can drop the connection mid-command.
     if (attempt < 2 && !/aborted|timeout/i.test(String(e.name) + String(e.message))) {
       await sleep(2000);
       return wd(method, p, body, attempt + 1, timeoutMs);
@@ -177,9 +173,7 @@ async function wd(method, p, body, attempt = 0, timeoutMs = 120000) {
 }
 const exec = (script, args = []) => wd('POST', '/session/' + sid + '/execute/sync', { script, args });
 
-// Creating a Safari session on a busy macOS runner can take more than 4 minutes (seen 2026-11-18). A shorter client
-// timeout abandons a session safaridriver is still pairing, and the retry then fails with "already paired": so wait up
-// to 7 minutes, and between rounds kill safaridriver and Safari so nothing half-paired is left.
+// Session setup can take several minutes. A client timeout can leave Safari paired and block retries.
 const SESSION_TIMEOUT_MS = 7 * 60000;
 let iosInfraStage = null;
 async function startDriver() {
@@ -189,8 +183,7 @@ async function startDriver() {
     note('safaridriver --enable failed: ' + String(e.stderr || e).slice(0, 200));
   }
   const caps = { browserName: 'safari', platformName: 'iOS', 'safari:useSimulator': true, 'safari:deviceUDID': dev.udid };
-  // safaridriver gives up after ~40 s when Safari is slow to start ("timed out while connecting to a Safari
-  // instance"): launch Safari once first so its cold start is paid before the session, and allow 4 rounds.
+  // Cold startup can exceed SafariDriver's connection window.
   for (let round = 1; round <= 4; round++) {
     if (driver) driver.kill();
     try {
@@ -230,14 +223,10 @@ async function startDriver() {
   return false;
 }
 
-// Close Safari's first-run tips before automation starts: a tap during a WebDriver session makes Safari show
-// "Safari is Running an Automated Test" over the page. The dismissal persists, so the automated Safari opens clean.
-// Taps happen only here, on a fixed neutral page, never on a page under test.
+// Tapping native tips during automation can interrupt the WebDriver session.
 async function warmUp() {
   if (!axe || !(urls.length || FLOWS)) return;
-  // Opening a network URL through simctl before SafariDriver starts can time out and leave the newly booted simulator
-  // unable to launch Safari. Launch Safari without navigating, close its native first-run tip, then let WebDriver load
-  // the requested page after the session is established.
+  // Opening a network URL before pairing can leave the simulator unable to launch Safari.
   try {
     run('xcrun', ['simctl', 'launch', dev.udid, 'com.apple.mobilesafari'], { timeout: 120000 });
     await sleep(8000);
@@ -251,8 +240,7 @@ async function warmUp() {
     note('Safari warm-up failed on ' + dev.name + ': ' + String(e.stderr || e.message || e).slice(0, 160));
   }
 }
-// Some runner images carry a simulator whose Safari never accepts automation (and even openurl fails): try the next
-// best device before giving up (2026-11-18: the same UDID failed in two baselines while others worked).
+// A single simulator can reject automation even when other devices on the runner work.
 let hasWd = false;
 for (const [n, cand] of candidates.slice(0, 2).entries()) {
   if (n > 0 && Date.now() - STARTED > 15 * 60000) break; // no time left for a second simulator
@@ -286,8 +274,7 @@ for (const [n, cand] of candidates.slice(0, 2).entries()) {
 }
 results.mode = hasWd ? 'webdriver' : 'openurl';
 if (!hasWd && process.env.IOS_MODE !== 'openurl') results.iosInfraStage = iosInfraStage || 'webdriver-session';
-// Cookies go in through WebDriver "Add Cookie", which needs an open document on the site: a plain text file there, then
-// every page is a fresh load. HttpOnly/Secure/__Host- cookies are added with no domain (host-only).
+// WebDriver requires an open document on the target site before it accepts cookies.
 let cookieError = null;
 if (PRIV) {
   if (!hasWd) cookieError = 'no WebDriver session: cookies cannot be set, nothing loaded';
@@ -346,8 +333,7 @@ pages: for (const [i, url] of urls.entries()) {
             cur.statusSource = 'server request from the runner';
           } catch (e) {
             const why = String((e.cause && e.cause.code) || e.message).slice(0, 120);
-            // This request is only a hint for the status Safari does not expose. When Safari did load the page (it has
-            // text), the runner's own request failing (timeout, EPIPE) says nothing about the page: a note, not an error.
+            // A separate runner request can fail even when Safari renders the page.
             if ((cur.probe.textLen || 0) > 200) (cur.notes = cur.notes || []).push('status not known: the runner\'s own request failed (' + why + ') after Safari loaded the page');
             else cur.error = 'unreachable: ' + why;
           }
@@ -373,9 +359,7 @@ pages: for (const [i, url] of urls.entries()) {
         cur.shots.push(shot(name + '-01.jpg'));
       }
     } catch (e) {
-      // A cold Safari on a busy macOS runner sometimes hangs the first WebDriver command of a page until the client
-      // timeout ("webdriver POST /url: ... aborted due to timeout") while the next try loads fine (Moc 2026-11-28: the
-      // same sha was green in the run before). Retry such a page once from a fresh load before calling it an error.
+      // A cold Safari session can stall on the first navigation and recover on reload.
       if (attempt === 0 && hasWd && !cur.shots.length && /^webdriver .*(abort|timeout)/i.test(String(e.message))) {
         note('page ' + (i + 1) + ': WebDriver timed out (' + String(e.message).slice(0, 80) + '), retried once');
         delete cur.probe;
@@ -395,7 +379,7 @@ pages: for (const [i, url] of urls.entries()) {
 }
 // Flows (scripted steps) run last, in the same Safari session, each starting with a fresh load of its start page.
 if (FLOWS && FLOWS.noWrites) {
-  // Write-protected session (KITQA_NO_WRITES=1): iOS cannot block requests, only a page-script guard with known holes, so no flow runs here.
+  // Page scripts cannot guarantee network-level write protection on iOS.
   results.flows = [];
   results.flowsSkipped = 'flows were not run on iOS: this session is write-protected (KITQA_NO_WRITES=1) and Safari offers no request-level blocking; iOS did the plain page load-and-scroll screenshots only';
   note('flows not run on iOS (write-protected session)');

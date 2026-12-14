@@ -1,10 +1,4 @@
-# Store build of an Expo app (iOS) on a GitHub macOS runner. Started only by bin/store-ios.mjs (workflow_dispatch), which sets
-# the repo secrets STORE_KEY (AES key of the encrypted app, same format as app-qa) and EXPO_TOKEN for the run and deletes them
-# afterwards. "eas build --local" signs with the credentials stored on EAS; "eas submit" uploads the .ipa to App Store Connect
-# (TestFlight) with the App Store Connect key stored on EAS. The public log shows only step outcomes: build output goes to files
-# that are sealed (encrypted) before upload; the .ipa is never uploaded.
-# Xcode must match EAS's own image (2026-11-30: macos-tahoe-26.6-xcode-27.1); Xcode 26.x fails in expo-modules-jsi (SDK 58,
-# "sending 'slot' risks causing data races"), so the default runner is the xcode-27 image and the job stops early without Xcode 27.
+# SDK 58's expo-modules-jsi fails concurrency checks under Xcode 26. Match the EAS Xcode 27 image.
 name: eas-store-ios
 run-name: eas-store-ios ${{ inputs.asset_tag }}
 on:
@@ -51,9 +45,7 @@ jobs:
       - name: Install dependencies
         working-directory: app
         run: npm ci --no-audit --no-fund --loglevel=error > "$RUNNER_TEMP/npm.log" 2>&1 || { echo "npm ci failed"; exit 1; }
-      # Compile cache of the C/C++ pods, as in app-qa.yml: only SEALED (runner/app-cache.mjs, APP_QA_CACHE_KEY, the long-lived key
-      # bin/store-ios.mjs also hands to the run), saved only after a green build. "eas build --local" runs prebuild and pod install
-      # itself, so a "pod" wrapper (runner/pod-ccache.sh) switches the pods to ccache right before pod install.
+      # Compiled pods can contain private code, so only encrypted cache files may leave the runner.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: sealed-cache/ccache-store.enc
@@ -85,11 +77,10 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           EAS_NO_VCS: '1'
           EXPO_NO_TELEMETRY: '1'
-          # fastlane's 3 s base timeout for "xcodebuild -showBuildSettings" is too short on hosted runners (2026-11-30)
+          # Hosted runners can exceed fastlane's three-second timeout for reading Xcode settings.
           FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: '120'
           FASTLANE_XCODEBUILD_SETTINGS_RETRIES: '4'
-        # The default working dir is under /var/folders, a symlink to /private/var: expo-widgets names its layouts by the /var
-        # path and Metro resolves the real one ("Unable to resolve module .../src/widgets/ios/*.tsx", 2026-11-30).
+        # Metro resolves real paths while expo-widgets generates imports from the working path. Avoid the /var symlink.
         run: |
           set +e
           export EAS_LOCAL_BUILD_WORKINGDIR="$(cd "$RUNNER_TEMP" && pwd -P)/eas-build"

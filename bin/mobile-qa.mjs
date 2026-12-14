@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// mobile-qa: real-phone screenshots of PUBLIC pages on GitHub Actions in the public repo Kasher07/mobile-qa
-// (iOS Simulator Safari + Android emulator Chrome), then download the results and delete the run.
-// Private pages (kit-qa qa-agent sites): kit-qa exec <site> -- node bin/mobile-qa.mjs --private </path> [more paths] (see README)
-// Usage: node bin/mobile-qa.mjs <url> [more urls] [--platforms ios,android] [--out DIR] [--segments N]
-//        [--ios-device "iPhone SE (3rd generation)"] [--file urls.txt] [--keep] [--sweep-only]
-//        [--steps flows.json [--allow-writes "<reason>"]]   scripted steps: tap, type, key, back, swipe, expect, shot (README)
-// Exit: 0 no issues, 1 issues found, 2 run failed / bad input / tool error.
+// Public workflow inputs are visible on GitHub. Private paths require the encrypted workflow.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,8 +22,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (s) => console.log('[mobile-qa] ' + s);
 class InputError extends Error {}
 
-// ---- args
-// One URL per line; blank lines and lines starting with # are ignored.
 export function readUrlFile(f) {
   // Plain list or markdown: every http(s) URL outside a # line is taken; prose and bullets around it are ignored.
   return fs.readFileSync(f, 'utf8').split(/\r?\n/).filter((l) => !l.trim().startsWith('#')).flatMap((l) => l.match(/https?:\/\/[^\s<>`"')]+/g) || []);
@@ -231,8 +223,7 @@ async function findRunByTitle(rid) {
   return m ? m.id : null;
 }
 
-// macOS runner pools tried in order when GitHub never starts the iOS job (capacity constraints on one pool).
-// Tested 2026-11-18: macos-15-intel works (slow, ~17 min for one page); macos-26 never got a Safari WebDriver session.
+// A capacity shortage can affect just one macOS runner pool.
 const IOS_POOLS = (process.env.MOBILE_QA_IOS_POOLS || 'macos-15,macos-15-intel').split(',');
 
 async function dispatch(chunk, i, baseId, total, extra = {}) {
@@ -302,8 +293,6 @@ async function removeRun(r) {
   }
 }
 
-// Leaves nothing public behind: cancels unfinished runs, keeps failed logs locally, deletes every run whose results
-// are safe on disk (or that failed). A successful run whose download failed is kept so it can be downloaded again.
 let cleaning = null;
 function cleanup(reason) {
   if (cleaning) return cleaning;
@@ -331,8 +320,7 @@ function cleanup(reason) {
   })();
   return cleaning;
 }
-// Public calls only: a private call registers its own handlers (bin/private-qa.mjs); these would run the public cleanup on an empty
-// list and exit before the private cleanup finished.
+// Private mode registers its own cleanup handlers to protect the session key.
 function installPublicSignalHandlers() {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
     process.on(sig, () => {
@@ -342,10 +330,7 @@ function installPublicSignalHandlers() {
   }
 }
 
-// A caller killed hard (TerminateProcess on Windows runs no handler) leaves its run public. Every call first
-// sweeps runs of this workflow that no live caller can still own: finished more than STALE_DONE_MIN ago, or
-// started more than STALE_RUNNING_MIN ago (past any caller's deadline). Only "mq-" runs; --keep runs are "mqk-".
-// Both thresholds are above DEADLINE_MS, so a live caller never loses a run it still waits for.
+// Forced termination on Windows skips exit handlers and can leave public runs behind.
 const STALE_DONE_MIN = Number(process.env.MOBILE_QA_STALE_DONE_MIN || 120);
 const STALE_RUNNING_MIN = Number(process.env.MOBILE_QA_STALE_RUNNING_MIN || 150);
 async function sweep() {
@@ -367,9 +352,7 @@ async function sweep() {
   if (n) log('swept ' + n + ' abandoned run(s)');
 }
 
-// What to do with a finished run whose jobs did not all succeed. Only jobs that never got a runner (no runner name, no
-// steps) are retried: a real failure is reported, never retried until green. A starved iOS job moves to the next macOS
-// pool when there is one; otherwise the starved jobs are re-run in place.
+// Retrying only unassigned jobs prevents a later attempt from masking a real failure.
 export function starvedAction(jobs, pool, poolCount) {
   const bad = (jobs || []).filter((x) => x.conclusion !== 'success' && x.conclusion !== 'skipped');
   const starved = bad.filter((x) => !x.runner_name && !(x.steps || []).length);
@@ -379,15 +362,12 @@ export function starvedAction(jobs, pool, poolCount) {
   return { action: 'rerun', redo };
 }
 
-// What counts as an issue (bad) or a remark (notes) for one page. Exported for tests: a broken page must never be "ok".
-// Runner / simulator / session tool failures (xcrun or simctl timing out, Safari or WebDriver session not created, safaridriver) say
-// nothing about the page: they are "could not run" (exit 2), never a page issue (exit 1). A page's own failures (HTTP, overflow, JS) are not here.
 const TOOL_ERROR = /ETIMEDOUT|\bxcrun\b|\bsimctl\b|safaridriver|session not created|could not create (a )?session|no WebDriver session|^webdriver .*(abort|timeout|ECONN|UND_ERR)|system window null|not checked: the job time budget|not checked: the emulator network never came up/i;
 export function isToolError(msg) {
   return TOOL_ERROR.test(String(msg || ''));
 }
 
-// A real page issue wins (never hidden behind "could not run"); 2 only when nothing real was found and something could not run.
+// A missing result must never hide a confirmed page issue.
 export function exitCode({ results, failedRuns, issues, couldNotRun }) {
   if (!results) return 2;
   if (issues) return 1;
@@ -404,8 +384,7 @@ export function verdict(p) {
   const pr0 = p.probe || {};
   if (pr0.challenge) bad.push('blocked by ' + pr0.challenge + ' bot protection: page not checked (users do not see this; it hits automated browsers on GitHub IPs)');
   else if (p.status && p.status >= 400) {
-    // A status from the runner's own request (iOS fallback) is a hint only: bot rules answer 403/429/503 to it while
-    // Safari got the real page.
+    // Bot filters can reject the runner's request even when Safari loads the page.
     if (p.statusSource && [401, 403, 429, 503].includes(p.status) && (pr0.textLen || 0) > 200) notes.push('server answered ' + p.status + ' to a non-browser request (Safari got the page)');
     else bad.push('HTTP ' + p.status);
   }
@@ -498,8 +477,6 @@ async function main() {
   if (!chunks.length && flows) chunks.push([]); // flows only: one run, no plain pages
   for (const [i, chunk] of chunks.entries()) await dispatch(chunk, i, baseId, chunks.length); // serial: GitHub asks for no concurrent writes
 
-  // wait: one request per unfinished run per poll (~3/min per run, far under 5000/h). Each run is downloaded and
-  // deleted as soon as it finishes, so its results never depend on the other runs of this call.
   const t0 = Date.now();
   await sleep(30000);
   while (runs.some((r) => !r.finished)) {
@@ -583,7 +560,7 @@ async function main() {
     if ((res.notes || []).length) lines.push('');
     for (const p of res.pages || []) {
       const { bad, notes, infra } = verdict(p);
-      // An iOS run that never got a Safari session has no probe: that is the runner's failure, not an unchecked page.
+      // Missing Safari session data indicates a runner failure.
       if (infraLine && !p.probe) for (let k = bad.length - 1; k >= 0; k--) if (/^not checked/.test(bad[k])) infra.push(bad.splice(k, 1)[0]);
       issues += bad.length;
       couldNotRun += infra.length;

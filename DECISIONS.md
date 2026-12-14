@@ -1,0 +1,1 @@
+- 2026-11-23: Avoid wasting device QA minutes: skip redundant device runs (app-qa flow selection).

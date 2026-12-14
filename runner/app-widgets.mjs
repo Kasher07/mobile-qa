@@ -1,17 +1,4 @@
 #!/usr/bin/env node
-// app-qa widget step (shard pass "widgets"): puts the app's home-screen widgets on the device, photographs them and runs
-// the app's optional widget flows. Called by runner/app-android.sh (emulator up, app installed, launchers off) and by
-// runner/app-ios.sh and runner/app-ios-seq.sh (simulator booted, app installed).
-//   node runner/app-widgets.mjs android|ios
-// env: OUT (result folder), APP_ID, WIDGETS (JSON from bin/app-qa.mjs, see widgetPlan in bin/app-qa-widgets.mjs),
-//      FLOWS (the app's .maestro folder), UDID (iOS).
-// Order: (1) the app runs once (.maestro/widgets/setup.yaml, else launch + 20 s) so it writes its widget data;
-// (2) Android: the bundled widget host (runner/widget-host, an AppWidgetHost: the emulator keeps its launcher off)
-//     binds every widget at its target cell size; iOS: SpringBoard's own widget gallery adds each kind and size to the
-//     home screen (Maestro taps "Edit" > "Add Widget"), then lock-screen widgets (best effort);
-// (3) screenshots in light and dark (iOS also Tinted) in OUT/widgets; (4) .maestro/widgets/after.yaml, if any, runs on
-//     the screen with the widgets (e.g. press a widget button, open the app, check it); then one more screenshot.
-// Results: OUT/junit.xml (one test case per step; best-effort steps are "skipped" when they fail), OUT/widgets/*.png.
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -32,8 +19,7 @@ fs.mkdirSync(SHOTS, { recursive: true });
 fs.mkdirSync(GEN, { recursive: true });
 const cases = [];
 const log = (s) => console.log('[widgets ' + platform + '] ' + s);
-// The whole step is capped (WIDGETS_BUDGET_S, default 20 min): every external call gets at most the time left, and once it is spent
-// each call fails at once ("budget") so the step still writes its junit.xml instead of hanging the shard.
+// A shared deadline leaves time to write JUnit even if a widget command hangs.
 const STARTED = Date.now();
 const BUDGET_MS = (Number(process.env.WIDGETS_BUDGET_S) > 0 ? Number(process.env.WIDGETS_BUDGET_S) : 1200) * 1000;
 const left = () => BUDGET_MS - (Date.now() - STARTED);
@@ -100,8 +86,7 @@ function hostShow(names, page) {
   text = adb('logcat', '-d', '-s', 'QaWidgetHost:*').stdout || '';
   fs.appendFileSync(path.join(OUT, 'widget-host.log'), text);
   const updated = new Set([...text.matchAll(/ update (\S+)/g)].map((m) => m[1]));
-  // A Glance widget whose composition fails still sends views: its own error card "Can't show content" (seen 2026-11-26,
-  // "There are too many views"). Read the screen for it, and keep Glance's logcat lines.
+  // Glance can return an error card as valid views when composition fails.
   adb('shell', 'uiautomator', 'dump', '/sdcard/qa-widgets.xml');
   const screen = adb('shell', 'cat', '/sdcard/qa-widgets.xml').stdout || '';
   const failedCards = (screen.match(/Can(?:'|&apos;|’)t show content/g) || []).length;

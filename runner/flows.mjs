@@ -1,7 +1,3 @@
-// Flows: scripted steps (tap, type, key, back, forward, scroll, swipe, wait, expect, shot) run after the page loads, on both
-// phones. This module is shared by the client (validation before anything is sent) and the runners (selectors, the iOS write
-// guard, verdicts, summaries). Everything a flow carries is data: selectors and texts reach the browser only through the
-// driver's own selector API (Playwright locator / WebDriver find element); nothing here is ever evaluated as code.
 
 export const LIMITS = {
   flows: 6,
@@ -194,8 +190,6 @@ export function parseAllowPost(v, { textGuard } = {}) {
   return out;
 }
 
-// Does the allow-list let this request through? POST only (PUT, PATCH, DELETE never), the origin of the flow's start page only, the
-// path matched exactly (a query does not matter, there are no wildcards).
 export function postAllowed({ method, url }, { origin, paths }) {
   if (String(method).toUpperCase() !== 'POST' || !paths || !paths.length) return false;
   let u;
@@ -207,8 +201,6 @@ export function postAllowed({ method, url }, { origin, paths }) {
   return u.origin === origin && paths.includes(u.pathname);
 }
 
-// doc: { flows: [{ name, start, steps }], allowWrites?: "reason", allowPost?: ["/path"] }. mode public: start is a URL checked by checkStart (the
-// caller's public-URL rules); mode private: start is a path on the site. Returns { allowWrites, noWrites, flows, wireJson }.
 export function parseFlows(doc, { checkStart, textGuard, noWrites = false } = {}) {
   if (!isObj(doc)) fail('steps file', 'must be an object {"flows": [...]}');
   onlyKeys(doc, ['flows', 'allowWrites', 'noWrites', 'allowPost'], 'steps file');
@@ -306,11 +298,7 @@ export function swipePoints(direction, rect) {
 
 export const fileSafe = (s) => String(s).replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 60);
 
-// ---- iOS write guard: runs in the page through WebDriver "Execute Script" (safaridriver has no run-at-document-start hook).
-// Blocks, for every origin: fetch and XHR whose method is not exactly GET/HEAD/OPTIONS (an XHR whose method it never saw counts as
-// a write), sendBeacon, form submissions whose method is not GET, and WebSockets. Records what it blocked in a per-flow, random,
-// non-enumerable property (window[KEY]) that the page does not know; idempotent per document. It is a JavaScript guard: see the
-// README for everything it does not cover.
+// SafariDriver lacks a document-start hook. Page scripts can issue requests before this guard runs.
 function guardBody(KEY, ALLOW) {
   if (Object.prototype.hasOwnProperty.call(window, KEY)) return { ok: true, already: true }; // own property only, never through the prototype chain
   var blocked = [];
@@ -403,7 +391,6 @@ const countBy = (list) => {
 };
 
 // Page- and runner-controlled text: no control, invisible or bidi characters, bounded (same rules as the private-mode sanitiser).
-/** A flow that failed before or between its steps: no steps ran; blocked/postsAllowed are what the page did meanwhile. */
 export const failedFlow = (flow, error, blocked = [], postsAllowed = []) => ({ name: flow.name, start: flow.startShown, status: 'failed', error, steps: [], blocked, notes: [], shots: [], probe: null, guard: { active: false, how: 'not installed' }, allowWrites: flow.allowWrites || null, allowPost: flow.allowPost || [], postsAllowed, ms: 0 });
 export const clean = (s, max = 300) =>
   String(s ?? '')
@@ -411,8 +398,7 @@ export const clean = (s, max = 300) =>
     .replace(/[\p{Cf}\p{Co}\p{Cn}\p{Cs}]+/gu, '')
     .slice(0, max);
 
-// The number of flow results must match what was asked, unless the runner said why not (iOS under KITQA_NO_WRITES).
-// Only iOS, and only when this client asked for a write-protected run, may return fewer (flowsSkipped says why).
+// Missing flow results need an explicit skip reason to distinguish them from incomplete runs.
 export function flowCountIssue(res, requested, { noWrites = false } = {}) {
   const got = Array.isArray(res.flows) ? res.flows.length : 0;
   if (res.flowsSkipped && res.platform === 'ios' && noWrites === true) return null;
@@ -436,8 +422,6 @@ export function renderFlowSummary(platform, f, { T = clean } = {}) {
   return L.join('\n');
 }
 
-// Client side: writes <dir>/flows/<name>/summary.md for every flow of one platform's results and returns the lines for the main
-// summary plus the number of issues. T cleans untrusted text (private runs); the shot paths are re-sanitised here.
 export function reportFlows(res, dir, { T = clean } = {}) {
   const lines = [];
   let issues = 0;
@@ -477,8 +461,7 @@ export function readStepDocs(files, { maxBytes = 80000 } = {}) {
     }
   });
 }
-// The settings of one file (allowWrites, allowPost) are copied onto THAT file's flows only; the command-line flags (--allow-writes,
-// --allow-post) are call-wide and stay at the top of the merged document. The 5-path cap is checked on the union by parseFlows.
+// File-level write permissions must not leak into flows from other files.
 export function mergeStepDocs(docs, { allowWrites = null, allowPost = [] } = {}) {
   for (const d of docs) if (!isObj(d)) fail('steps file', 'must be an object {"flows": [...]}');
   if (docs.length === 1 && allowWrites === null && !allowPost.length) return docs[0];

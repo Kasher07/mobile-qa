@@ -1,5 +1,3 @@
-// Shared by bin/app-qa.mjs and bin/app-qa-ios-bg.mjs: sealing, opening the results, the per-flow summary and the
-// Codemagic API (iOS on a Mac mini M2).
 import { execFileSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -26,9 +24,7 @@ export function open(key, blob) {
 // Windows' bsdtar packs and reads zips; Git's GNU tar writes the Vietnamese folder names Maestro uses.
 const gitTar = process.platform === 'win32' ? [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'usr', 'bin', 'tar.exe')].find((f) => fs.existsSync(f)) : null;
 export const unpackTar = gitTar || 'tar';
-// Git's GNU tar starts `gzip` through PATH for -z. A caller that did not start in Git Bash (the PTH deep-lane runner,
-// started detached with the plain Windows PATH) has no gzip: "tar (child): gzip: Cannot exec" and every result tarball
-// reads as "no results" (PTH 2026-11-29 03:26, 11-26, 11-25). Put Git's own usr/bin first.
+// Git's tar looks up gzip on PATH, which can omit Git's tools in detached Windows processes.
 export const unpackEnv = (() => {
   if (!gitTar) return process.env;
   const key = Object.keys(process.env).find((k) => k.toLowerCase() === 'path') || 'PATH';
@@ -36,11 +32,6 @@ export const unpackEnv = (() => {
 })();
 export const tarBin = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
 
-/**
- * Opens every sealed artifact folder in outDir (app-<platform>, build-<platform>, res-<platform>-<pass>-<flow>), each
- * holding one .enc file. Results unpack into outDir/<platform>-<pass>-<flow> (res-ios-shard-<n>: several of them); an app artifact goes to onApp(platform,
- * tgzPath) (the build kept for JS-only runs).
- */
 export function openArtifacts({ outDir, key, work, onApp, log }) {
   for (const name of fs.existsSync(outDir) ? fs.readdirSync(outDir) : []) {
     const dir = path.join(outDir, name);
@@ -55,8 +46,7 @@ export function openArtifacts({ outDir, key, work, onApp, log }) {
           fs.writeFileSync(tgz, plain);
           onApp?.(m[2], tgz);
         } else {
-          // Relative paths and cwd keep GNU tar from reading "D:" as a remote host.
-          // The iOS shards pack several flows: their tarball already holds the <platform>-<pass>-<flow> folders.
+          // GNU tar interprets a Windows drive prefix as a remote host.
           const target = m[1] === 'res' && /^ios-shard-\d+$/.test(m[2]) ? outDir : path.join(outDir, m[2]);
           fs.mkdirSync(target, { recursive: true });
           fs.writeFileSync(path.join(target, 'r.tgz'), plain);
@@ -71,13 +61,7 @@ export function openArtifacts({ outDir, key, work, onApp, log }) {
   }
 }
 
-/**
- * Removes what an earlier app-qa call left in outDir under the names this tool writes there (the unpacked results
- * <platform>-<pass>-<flow>, the build logs android/ and ios/, sealed artifact folders, timings.txt, failed.log,
- * ios-background.log), so a result can only come from this run's own download. 'gh run download' merges into the folder:
- * without this, a run whose build failed read the previous run's junit.xml as its own verdict (PTH, 2026-11-25). Anything
- * else in outDir is left alone. Returns the removed names.
- */
+// gh merges downloads into existing folders. Stale JUnit files can give a failed build another run's verdict.
 export function clearStaleResults(outDir) {
   const owned = /^(?:(?:android|ios)(?:-(?:light|dark|widgets)-.+)?|(?:app|build|res)-.+|timings\.txt|failed\.log|job-logs|ios-background\.log)$/;
   const removed = [];
@@ -89,14 +73,7 @@ export function clearStaleResults(outDir) {
   return removed;
 }
 
-/**
- * A finished GitHub run that somebody cancelled from outside (the Actions "Cancel workflow" button or `gh run cancel` from another
- * call or session) says nothing about the app: no flow ran to a verdict. Returns the sentence for the error, or null when the run
- * did not end that way. A job that failed or timed out makes it an ordinary failed run (its own log says why). GitHub reports a job
- * that hit its timeout-minutes as "cancelled" too: such a job (one that ran at least TIMEOUT_JOB_MIN minutes) is a timeout, not an
- * outside cancel, and the results its shards sealed are still read (see timedOutJobs).
- * PTH deep lane 2026-12-03 (b76937dc, twice): every shard "no results", read as a red release.
- */
+// GitHub also reports timeouts as cancellations. Timed-out jobs can still contain valid flow results.
 export const TIMEOUT_JOB_MIN = 29;
 /** Jobs of a finished run that hit their timeout: conclusion timed_out, or "cancelled" after running at least TIMEOUT_JOB_MIN minutes (the shortest timeout-minutes in the workflow is 30). */
 export function timedOutJobs(view) {
@@ -111,43 +88,26 @@ export function cancelledFromOutside(view) {
   return 'the GitHub run was cancelled from outside this call (not by a timeout or a failing job); no flow ran to a verdict';
 }
 
-/**
- * Wall-clock limit of one call, from its start: --max-min / APP_QA_MAX_MIN (minutes). The caller (PTH kit-verify) kills a call
- * that runs past its own limit, and a killed call cannot cancel its run or give the lock (release) back: the next calls then wait
- * up to 3 h behind it (a8c04b3b and 689a9d6c, 2026-12-03, killed at 4500 s). A call that stops itself first cleans up.
- * Returns the epoch ms of the deadline, or Infinity when no limit is set.
- */
+// The caller's hard timeout prevents cleanup, so leave time to cancel the run and release the lock.
 export function callDeadline(startedMs, maxMin) {
   const n = Number(maxMin);
   return Number.isFinite(n) && n > 0 ? startedMs + n * 60000 : Infinity;
 }
 
-// ---- GitHub runner allocation (2026-12-08, three iOS runs: a hosted macOS job that gets no runner is cancelled by GITHUB after
-// about 15 minutes, "The job was not acquired by Runner of type hosted even after multiple attempts": run 2 lost all four shards,
-// run 3 shard 2. Nothing in this tool cancelled them: a second call waits for the lock and only ever cancels its own run.)
 
 /** The annotation text GitHub puts on a job it could not give a runner. */
 export const NOT_ACQUIRED_RE = /not acquired by Runner|even after multiple attempts/i;
 
-/** A job that never ran a step (still queued when GitHub gave up on it). */
 const ranNoStep = (j) => !(j.steps || []).some((s) => s.startedAt && !String(s.startedAt).startsWith('0001'));
 
-/**
- * Jobs of a finished run that GitHub cancelled because no runner picked them up: conclusion "cancelled", no step ever started and
- * an annotation saying the job was not acquired (messages: { [job databaseId]: [annotation text, ...] }). A job cancelled from
- * outside has no such annotation, so a "Cancel workflow" is never mistaken for a missing runner.
- */
+// Only the allocation annotation distinguishes runner starvation from a manual cancellation before startup.
 export function unacquiredJobs(view, messages = {}) {
   return (view?.jobs || []).filter((j) => j.conclusion === 'cancelled' && ranNoStep(j) && (messages[j.databaseId] || []).some((m) => NOT_ACQUIRED_RE.test(String(m))));
 }
 
-/** Jobs that never ran a step and ended "cancelled": the candidates whose annotations are worth reading. */
 export const neverStartedJobs = (view) => (view?.jobs || []).filter((j) => j.conclusion === 'cancelled' && ranNoStep(j));
 
-/**
- * Whether to re-run the jobs GitHub gave no runner. The tool keeps waiting (and says "queued, no runner") instead of reading
- * them as "no verdict", up to maxReruns re-runs and while the run is younger than budgetMin minutes.
- */
+// Runner starvation leaves the app untested, so retries share a bounded queue budget.
 export function rerunDecision({ unacquired, reruns, maxReruns = 3, elapsedMin, budgetMin = 100 }) {
   if (!unacquired) return { rerun: false, why: '' };
   if (reruns >= maxReruns) return { rerun: false, why: 'no runner after ' + reruns + ' re-run' + (reruns === 1 ? '' : 's') + ' (limit ' + maxReruns + ')' };
@@ -155,10 +115,6 @@ export function rerunDecision({ unacquired, reruns, maxReruns = 3, elapsedMin, b
   return { rerun: true, why: 're-run ' + (reruns + 1) + '/' + maxReruns };
 }
 
-/**
- * Jobs queued without a runner: seen (name -> epoch ms first seen queued) is updated in place (a job that started or ended drops
- * out); returns [{ name, min }] of the jobs queued for at least afterMin minutes.
- */
 export function noteQueued(seen, jobs, nowMs, afterMin = 5) {
   const queued = new Set();
   for (const j of jobs || []) if (j.status === 'queued' && !j.conclusion) queued.add(j.name);
@@ -172,10 +128,7 @@ export function noteQueued(seen, jobs, nowMs, afterMin = 5) {
   return out;
 }
 
-/**
- * The jobs whose logs are kept before the run is deleted: every job that did not succeed (skipped ones have no log), plus the
- * jobs named in extraNames (the iOS shards that hold a red flow or one without a verdict, although their job went green).
- */
+// A successful shard job can still contain failed or missing flow results.
 export function evidenceJobs(jobs, extraNames = []) {
   const extra = new Set(extraNames);
   return (jobs || []).filter((j) => j.conclusion !== 'skipped' && ((j.conclusion && j.conclusion !== 'success') || extra.has(j.name)));
@@ -184,11 +137,7 @@ export function evidenceJobs(jobs, extraNames = []) {
 /** Logs one line per flow and returns true when every flow of the platform passed. */
 export function summarize(args) { return summarizeFlows(args).ok; }
 
-/**
- * Same reading as summarize, with a verdict per flow: { ok, red, noVerdict, flows: [{ name, verdict: 'green'|'red'|'no verdict' }] }.
- * A flow without a junit.xml (its shard never sealed, or the flow was "not-run" after the shard deadline) has no verdict: it is
- * not red, the caller must say so (exit 2), never read it as a pass.
- */
+// Missing JUnit output leaves the flow undecided even when its shard succeeds.
 export function summarizeFlows({ outDir, platform, shards, log }) {
   const flows = [];
   let ok = shards.length > 0;
@@ -222,12 +171,7 @@ export function summarizeFlows({ outDir, platform, shards, log }) {
 
 // ---- Codemagic (free personal plan: 500 macOS M2 minutes a month, one build at a time)
 export const kitDir = () => path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.cache'), 'kit-app-qa');
-/**
- * The long-lived key that seals the native compile caches (runner/app-cache.mjs; repo secret APP_QA_CACHE_KEY). Unlike the
- * per-call key it must stay the same from call to call, or the cache of the last run cannot be opened. It is created once
- * (64 hex digits from crypto.randomBytes) in the kit folder, next to codemagic.token, and never printed or sent as an input.
- * A file that exists but is malformed is replaced (the old caches then start cold).
- */
+// Compile caches span runs and need a persistent key separate from the per-run artifact key.
 export function cacheKeyHex(dir = kitDir()) {
   const f = path.join(dir, 'app-qa-cache.key');
   try { const k = fs.readFileSync(f, 'utf8').trim(); if (/^[0-9a-f]{64}$/.test(k)) return k; } catch { /* first use */ }
@@ -240,13 +184,7 @@ export function cacheKeyHex(dir = kitDir()) {
 export const CM_FINAL = ['finished', 'failed', 'canceled', 'timeout', 'skipped', 'warning'];
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const readToken = (f) => { try { return fs.readFileSync(f, 'utf8').trim(); } catch { return ''; } };
-/**
- * Every configured Codemagic account, in order: codemagic.json + codemagic.token (account 1), then codemagic-<n>.json +
- * codemagic-<n>.token (n >= 2) in the kit folder. A free personal plan gives each account 500 build minutes a month and
- * one build at a time, so more accounts = more capacity. CODEMAGIC_TOKEN in the environment is a single-account
- * override: that token with the app id of account 1 (what a run of one account used before the pool existed).
- * Entry: { index, label: '#n', token, appId, workflowId }. An incomplete pair (no token or no appId) is skipped.
- */
+// The environment token belongs to the first configured app only.
 export function codemagicConfigs() {
   const dir = kitDir();
   // monthlyMinutes in the json (optional) overrides the plan size of that account (500 on the free personal plan).
@@ -260,11 +198,7 @@ export function codemagicConfigs() {
   }
   return out.filter(Boolean);
 }
-/**
- * The account a background build was started on, from its state file (cmAppId, else cmAccount; a state file of an older run
- * has neither and means the first account). A recorded account that is no longer configured throws: another account's token
- * would answer 404 for that build id.
- */
+// Unlabelled state belongs to account one. Switching accounts hides the build behind a 404.
 export function accountForBuild(confs, st) {
   const conf = st.cmAppId ? confs.find((c) => c.appId === st.cmAppId) : st.cmAccount ? confs.find((c) => c.index === st.cmAccount) : confs[0];
   if (!conf) throw new Error('the Codemagic account of this build (#' + (st.cmAccount ?? '?') + ', app ' + (st.cmAppId ?? '?') + ') is not configured on this machine: build ' + st.buildId + ' keeps running there, read its result in Codemagic');
@@ -282,12 +216,7 @@ export function codemagic(cm, log) {
   };
   return {
     api,
-    /**
-     * Builds of the account, newest first (GET /builds?limit=&skip=; each build has appId, status, createdAt, startedAt,
-     * finishedAt). Without appId the list covers every app of the account (read from a real response 2026-11-23): the plan's
-     * minutes and its one-build-at-a-time limit belong to the account, not to one app. onlyThisApp adds ?appId=. Pages on
-     * until a page is short or its oldest build was created before sinceMs.
-     */
+    // Codemagic applies minute and concurrency limits across all apps on an account.
     async listBuilds({ sinceMs = 0, limit = 50, maxPages = 10, onlyThisApp = false } = {}) {
       const out = [];
       for (let page = 0; page < maxPages; page++) {
@@ -299,12 +228,7 @@ export function codemagic(cm, log) {
     },
     start: async (variables) => (await api('POST', '/builds', { appId: cm.appId, workflowId: cm.workflowId, branch: 'main', environment: { variables } })).buildId,
     cancel: (id) => api('POST', '/builds/' + id + '/cancel'),
-    /**
-     * Waits for the end; onFetched() runs once the build has its encrypted input (the release can go). Always ends: the
-     * deadline (default 60 min) is checked on every pass, also after an error; a 401, a 403 or a 404 that outlasts the
-     * start-up window (3 min) or follows a successful read throws at once (waiting cannot fix it); other errors (network,
-     * 5xx) are retried until the deadline, logged once per distinct message and then every tenth time.
-     */
+    // Authentication errors persist across retries, while service interruptions can clear before the deadline.
     async wait(id, { onFetched, notFoundRetryMs = 5000, notFoundWindowMs = 3 * 60000, deadlineMs = 60 * 60000, errorRetryMs = 20000, pollMs = 15000 } = {}) {
       let last = '';
       let fetched = false;
@@ -316,8 +240,7 @@ export function codemagic(cm, log) {
         if (Date.now() - t0 > deadlineMs) throw new Error('Codemagic build timed out after ' + Math.round(deadlineMs / 60000) + ' min (last status: ' + (last || 'never read') + ')');
         let build;
         try { build = (await api('GET', '/builds/' + id)).build; seen = true; lastError = ''; } catch (e) {
-          // Right after POST /builds the id is not readable for a few seconds: 404 NOT_FOUND (2026-11-23: the same id
-          // answered "queued" 21 s later, same token). Not an error until it stays 404 past the window.
+          // Codemagic can briefly return 404 for a newly created build.
           if (e.status === 404 && !seen && Date.now() - t0 < notFoundWindowMs) { await sleep(notFoundRetryMs); continue; }
           if (e.status === 401 || e.status === 403 || e.status === 404) throw e;
           const msg = String(e.message).slice(0, 160);
@@ -372,17 +295,10 @@ export function codemagic(cm, log) {
   };
 }
 
-/**
- * When a release was made: publishedAt. A release's createdAt is the date of the commit it points at (a release made now
- * on a 5-hour-old main reads 5 hours old), so the lock and the leftover sweep never use it (2026-11-27).
- */
+// GitHub's createdAt reflects the target commit's age. Lock expiry needs the release publication time.
 export const releaseTime = (x) => Date.parse(x?.publishedAt || x?.createdAt);
 
-/**
- * The app-qa call that holds the repo: the oldest app-qa-* release (publishedAt, then tag name) younger than 3 hours, not
- * counting releases handed to a background iOS process (title ends in 'ios-background': iOS has its own key copy).
- * Pure; null when there is none.
- */
+// Background iOS builds have their own key copy and can release the shared lock.
 export function lockHolder(releases, nowMs = Date.now()) {
   const live = (releases || []).filter((x) => String(x?.tagName || '').startsWith('app-qa-') && !/ios-background$/.test(x?.name || '') && nowMs - releaseTime(x) <= 180 * 60000);
   live.sort((a, b) => releaseTime(a) - releaseTime(b) || String(a.tagName).localeCompare(String(b.tagName)));
@@ -392,15 +308,7 @@ export function lockHolder(releases, nowMs = Date.now()) {
 /** Title suffix of a release whose call has no GitHub run (iOS on Codemagic only): it is held without a run, so no orphan. */
 export const NO_RUN_SUFFIX = ' no-gh-run';
 
-/**
- * Releases that hold the lock for a call that is gone: an app-qa release (not handed to the background iOS process, not
- * titled with NO_RUN_SUFFIX) older than graceMin (enough for its run to be dispatched; the run's displayTitle is the aq id =
- * the tag without 'app-qa-', run-name: request_id) whose run is neither queued/in_progress nor completed within the last
- * doneMin minutes (the call is still downloading results / cleaning up). 2026-12-03: aq-20261203145410-41fa had no run
- * (404) and blocked 33 queued calls for 3 h. Releases past 180 min are the existing leftover sweep's, not this one's.
- * runs = the newest runs of the workflow (gh run list -L runsLimit); when that list is full and its oldest run is younger
- * than the release, the release's run may have scrolled out of it: not decidable, kept. Pure; returns the tags to delete.
- */
+// Allow time for dispatch and result collection, when a live caller may have no active GitHub run.
 export function orphanedLocks(releases, runs, nowMs = Date.now(), { graceMin = 15, doneMin = 5, runsLimit = 50 } = {}) {
   const list = runs || [];
   const oldestRun = list.length ? Math.min(...list.map((r) => Date.parse(r.createdAt))) : Infinity;
@@ -421,8 +329,7 @@ export function orphanedLocks(releases, runs, nowMs = Date.now(), { graceMin = 1
   return out;
 }
 
-/** A download error worth waiting out (GitHub artifact storage throttling or a dropped connection), not a missing artifact.
- *  2026-12-04: "HTTP 503: 503 Egress is over the account limit" ended an 80-minute PTH store-gate run whose 22 jobs had all finished. */
+// Artifact storage can throttle downloads even after every job succeeds.
 export function transientDownloadError(message) {
   return /\b50[0-4]\b|Egress is over|over the account limit|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|timed? ?out|unexpected EOF/i.test(String(message || ''));
 }
@@ -430,12 +337,7 @@ export function transientDownloadError(message) {
 /** Seconds to wait before retry n (1-based): 30, 60, 120, 240, 300, 300 (about 17 minutes in all). */
 export const downloadBackoffS = (n) => Math.min(300, 30 * 2 ** (n - 1));
 
-/**
- * Downloads every name with at most 'concurrency' downloads at once (the 22 artifacts of a full run took minutes one by one).
- * download(name) does one attempt; a transient error (transientDownloadError) is retried up to 'retries' times with the
- * backoff above, after cleanup(name) removed what the failed attempt left. Any other error, or a transient one past its retries,
- * stops handing out new names and is thrown once the running downloads have settled.
- */
+// Bounded downloads limit pressure on artifact storage.
 export async function downloadAll(names, download, { concurrency = 6, retries = 6, cleanup = () => {}, log = () => {}, wait = sleep } = {}) {
   const queue = [...names];
   let failure = null;

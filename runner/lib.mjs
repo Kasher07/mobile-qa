@@ -3,8 +3,7 @@ import path from 'node:path';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// One page may never hang the whole job: each page has its own limit, and the job stops starting pages once its
-// budget is used, so results.json and the screenshots are always uploaded before GitHub's job timeout.
+// Leave time to upload partial results before the job timeout.
 export const PAGE_LIMIT_MS = 150000;
 export const JOB_BUDGET_MS = Number(process.env.JOB_BUDGET_MIN || 22) * 60000; // below the job's timeout-minutes
 export function withTimeout(promise, ms, what) {
@@ -50,7 +49,7 @@ export function segmentPlan(scrollHeight, vh, max) {
   return { needed, count: Math.min(max, needed) };
 }
 
-// Saved after every page so a hang or a job timeout keeps what was done.
+// Per-page checkpoints preserve progress across hangs and job timeouts.
 export function saveResults(dir, results) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify(results, null, 2));
@@ -59,8 +58,7 @@ export function saveResults(dir, results) {
 // Runs inside the page (Playwright evaluate or WebDriver execute): layout facts a screenshot alone can hide.
 export function probe() {
   const de = document.documentElement;
-  // Chrome on Android zooms a too-wide page out and widens innerWidth to the content, so compare with the
-  // phone's own CSS width (screen) too: the smaller one is what the user really has.
+  // Chrome can expand innerWidth to fit overflowing content, masking overflow beyond the phone screen.
   const screenW = window.screen && screen.width ? Math.min(screen.width, screen.height || screen.width) : window.innerWidth;
   const vw = Math.min(window.innerWidth, screenW);
   const vv = window.visualViewport;

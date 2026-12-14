@@ -1,15 +1,4 @@
-// Sealed compile cache. The repo is public and the app private, so a compile cache (ccache objects, Gradle build cache: the
-// app's compiled code) is stored only AES-256-GCM sealed with APP_QA_CACHE_KEY, a key that lives on the caller's machine
-// (kit folder, app-qa-cache.key) and in a repo secret; actions/cache only ever sees the sealed file.
-//   seal  <file> <base> <rel>...   tar the existing <base>/<rel> paths, seal them into <file>
-//   open  <file> <base>            unseal <file> and unpack it into <base>; a missing file, no key or a file that does not
-//                                  open (other key, damaged) is a cold start (exit 0), never a failed build
-//   props <Podfile.properties.json>  set "apple.ccacheEnabled": "true" (React Native's ccache wrappers, set after prebuild)
-//   wrap  <react-native/scripts/xcode> <ccache path>  make React Native's compiler wrappers call ccache by its path
-//   conf  <ccache.conf> key=value...  set keys in ccache's config file (iOS: React Native's scripts/xcode/ccache.conf, because Xcode starts
-//                                  the compiler wrappers WITHOUT the job's CCACHE_* environment: a cold cache dir was seen in run 1)
-// Format: 'AQC1' | IV(12) | ciphertext | GCM tag(16): streamed, so a cache of a few hundred MB needs no big buffer.
-// Nothing is unpacked before the tag has been checked.
+// Compiled objects contain private app code, so the public cache must only receive encrypted archives.
 import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -29,11 +18,7 @@ const tarProc = (args, cwd, stdio, okCodes = [0]) => {
   return { p, done };
 };
 
-/**
- * A digest of what is in the cache paths: every file's relative path and size, without ccache's counters (`stats`) and temp dir.
- * The seal step compares it with the one taken right after the cache was opened: an unchanged cache is not saved again (every
- * run saved a new ~0.4 GB entry under its own key, and the repo's 10 GB cache limit was reached after a few runs).
- */
+// Ignoring counters and temporary files prevents duplicate archives from exhausting the shared cache.
 export function digestTree(base, rels) {
   const lines = [];
   const walk = (rel) => {
@@ -75,6 +60,7 @@ export async function openCache(key, file, base) {
   if (!head.subarray(0, MAGIC.length).equals(MAGIC)) return 'bad';
   const d = createDecipheriv('aes-256-gcm', key, head.subarray(MAGIC.length), { authTagLength: 16 });
   d.setAuthTag(tag);
+  // GCM tag is verified by the pipeline before anything is extracted.
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'aqc-')), 'cache.tgz');
   try {
     try { await pipeline(fs.createReadStream(file, { start: head.length, end: size - 17 }), d, fs.createWriteStream(tmp)); } catch { return 'bad'; }
@@ -94,12 +80,7 @@ export function setCcacheProp(file) {
   return j;
 }
 
-/**
- * React Native's scripts/xcode/ccache-clang(++).sh end in `exec $CCACHE_BINARY clang "$@"`. CCACHE_BINARY is a build setting that
- * the pods set, but Xcode does not hand it to the compiler wrapper (run 2: 999 wrapper calls, an empty cache): the line ran
- * `exec clang` and no compile went through ccache. This writes the ccache path into both scripts of the runner's copy.
- * Returns the number of scripts changed.
- */
+// Xcode omits CCACHE_BINARY from the wrapper environment, silently bypassing ccache.
 export function wrapCcache(scriptsDir, ccacheBin) {
   let n = 0;
   for (const f of ['ccache-clang.sh', 'ccache-clang++.sh']) {
@@ -138,13 +119,11 @@ async function main(argv) {
   const key = keyFromEnv();
   if (!key) { console.log('compile cache: no APP_QA_CACHE_KEY, skipped'); return 0; }
   const t0 = Date.now();
-  // A cache is only a speed-up: whatever goes wrong (a hang seen in run 3 of the measurements, 20 minutes in the seal step), the
-  // step ends after APP_CACHE_TIMEOUT_S (default 600) and the build result stands; progress lines show where it stood.
+  // Cache timeouts must not invalidate a successful build.
   const limit = Number(process.env.APP_CACHE_TIMEOUT_S) || 600;
   setTimeout(() => { console.error('compile cache ' + mode + ' timed out after ' + limit + ' s'); process.exit(3); }, limit * 1000).unref();
   if (mode === 'seal') {
-    // APP_CACHE_SNAPSHOT: the file written by `snap` right after `open`. Nothing new since = nothing to save: the sealed file is
-    // removed so that the cache action finds no path and stores no new entry.
+    // The cache action skips saving when its target path is absent.
     const snapFile = process.env.APP_CACHE_SNAPSHOT;
     if (snapFile && fs.existsSync(snapFile) && fs.readFileSync(snapFile, 'utf8').trim() === digestTree(a[1], a.slice(2))) {
       fs.rmSync(a[0], { force: true });

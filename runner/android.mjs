@@ -1,5 +1,4 @@
-// Chrome on the Android emulator, driven by Playwright's Android API; screenshots come from the device itself
-// (Chrome toolbar and system bars included), so they show what a phone user sees.
+// Device screenshots include the browser toolbar and system bars.
 import fs from 'node:fs';
 import path from 'node:path';
 import { _android as android } from 'playwright-core';
@@ -35,15 +34,13 @@ console.log('device ' + results.device + ' | ' + results.browser);
 await sh('am set-debug-app --persistent com.android.chrome').catch(() => {});
 // Without the permission Chrome opens a full-screen "Chrome notifications" promo over the first page.
 await sh('pm grant com.android.chrome android.permission.POST_NOTIFICATIONS').catch(() => {});
-// A slow emulator raises "Pixel Launcher isn't responding" dialogs over Chrome: hide them, and check focus before
-// every screenshot so a covered screen is reported instead of passing as a page screenshot.
+// Launcher dialogs can obscure Chrome and invalidate screenshots.
 await sh('settings put global hide_error_dialogs 1').catch(() => {});
 async function focusedWindow() {
   const out = await sh('dumpsys window | grep -m1 mCurrentFocus').catch(() => '');
   return out.replace(/.*mCurrentFocus=/, '').trim();
 }
-// mCurrentFocus=null means no window has focus for a moment (Chrome between frames on a slow emulator): nothing covers the
-// page, so it is never reported as an overlay (RocketInvest deep phones 2026-12-01 went red on "covered the page: null").
+// A null focus can occur between Chrome frames without an overlay.
 async function ensureChromeOnTop(cur) {
   for (let t = 0; t < 3; t++) {
     const w = await focusedWindow();
@@ -58,12 +55,9 @@ async function ensureChromeOnTop(cur) {
 // A hardware keyboard setting would keep Android's soft keyboard hidden: show it, as on a phone.
 await sh('settings put secure show_ime_with_hard_keyboard 1').catch(() => {});
 
-// Private run guards (all fail closed): service workers blocked; ONE context-level route, registered and awaited before any page
-// loads, aborts same-origin writes from every page and tab (also pages the site opens itself); same-origin WebSockets are closed.
-// If a guard cannot be installed no page is loaded and the error is recorded.
+// Context-wide guards must cover popups before their first request. Service workers can bypass routing.
 let guardError = null;
-// kind 'flow': the context of the scripted steps. Its guard (unless the file allows writes) aborts every non-GET/HEAD/OPTIONS
-// request to ANY origin, public runs included, and closes every WebSocket.
+// Scripted flows can trigger cross-origin writes even on public pages.
 async function launch(kind = 'pages') {
   const flowKind = kind === 'flow';
   const guarded = flowKind ? true : !!PRIV; // flows: the guard is always installed, a flow that allows writes just opens it while it runs (flowOpen)
@@ -78,8 +72,7 @@ async function launch(kind = 'pages') {
     await ctx.route('**/*', (route) => {
       const req = route.request();
       if (flowKind && flowOpen) return route.continue(); // this flow's file said allowWrites
-      // Read-style POSTs the caller listed (exact path, this flow's own origin, POST only, fetch/XHR requests only: a form
-      // navigation or a beacon to a listed path stays blocked, like on iOS): let through and counted.
+      // A listed read endpoint must not authorize form submissions or beacons.
       if (flowKind && flowAllow && ['fetch', 'xhr'].includes(req.resourceType()) && postAllowed({ method: req.method(), url: req.url() }, flowAllow)) {
         allowedPosts.push(new URL(req.url()).pathname);
         return route.continue();
@@ -118,8 +111,7 @@ async function launch(kind = 'pages') {
   return ctx;
 }
 let context = await launch();
-// Chrome sometimes closes its page or refuses new targets ("Target.createTarget: Not supported") mid-run: a fresh tab, and if
-// that fails too, a restarted Chrome (new context, guards installed again).
+// Chrome can refuse new tabs until a restart, which also discards the context guards.
 async function newTab() {
   try {
     return await withTimeout(context.newPage(), 30000, 'new tab');
@@ -159,11 +151,9 @@ async function gotoOnce(url) {
 let cur = null;
 // favicon.ico 404s are noise on almost every site.
 const noise = (u) => /\/favicon\.ico(\?|$)/.test(u || '') || /^https:\/\/([a-z0-9-]+\.)*challenges\.cloudflare\.com\//.test(u || '');
-// Console lines that are infrastructure, not the page: Cloudflare Page Shield's Report-Only CSP monitor and the probes
-// Cloudflare Turnstile makes on purpose. Counted apart so a real error never hides among them.
+// Cloudflare monitoring and Turnstile probes can emit console noise independently of page errors.
 const infraNoise = (t) => /^\[Report Only\]/.test(t) || /Refused to connect to 'data:,'/.test(t);
-// Each page gets its own tab: a page left scrolled with work in flight blocked the next navigation in the same tab
-// (Moioi baseline, 2026-11-18). Dialogs (beforeunload, alert) are accepted so they never hold a navigation.
+// Pending work in a reused tab and open dialogs can block navigation.
 function attach(p) {
   // Private runs: only beforeunload is accepted (it blocks navigation); confirm/prompt/alert are dismissed.
   p.on('dialog', (d) => (PRIV && d.type() !== 'beforeunload' ? d.dismiss() : d.accept()).catch(() => {}));
@@ -251,8 +241,7 @@ for (const [i, url] of urls.entries()) {
     try {
       await withTimeout(checkPage(cur, url, name), PAGE_LIMIT_MS, 'page');
     } catch (e) {
-      // The emulator stalls now and then in its first minutes (launcher ANRs): one more try in a fresh tab. A page that
-      // really hangs fails again and is reported; a retry is always written in the notes.
+      // Launcher stalls during startup can interrupt the first navigation.
       if (!/did not finish|net::ERR_|has been closed/.test(String(e.message)) || Date.now() - STARTED > JOB_BUDGET_MS - PAGE_LIMIT_MS) throw e;
       console.log('    retrying after: ' + String(e.message).split('\n')[0].slice(0, 100));
       cur.retried = String(e.message).split('\n')[0].slice(0, 120);
@@ -269,8 +258,7 @@ for (const [i, url] of urls.entries()) {
     }
   } catch (e) {
     cur.error = String((e && e.message) || e).split('\n')[0].slice(0, 300);
-    // The emulator never resolved even example.com before the first page: a name or network error here says nothing
-    // about the page under test, so it is "could not run" (exit 2), not a page issue.
+    // Failed DNS preflight makes network errors inconclusive for the target page.
     if (!netUp && /net::ERR_(NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|NETWORK_CHANGED|NAME_RESOLUTION_FAILED)/.test(cur.error)) cur.error = 'not checked: the emulator network never came up (' + cur.error + ')';
     if (PRIV) results.notes.push('error detail ' + (i + 1) + ': ' + String((e && e.stack) || e).slice(0, 600) + ' | logcat: ' + (await sh("logcat -d -t 400 | grep -i -E 'FATAL|crash|lmkd|Killing|Out of memory|renderer' | tail -6").catch(() => '')).slice(0, 900));
     try {
@@ -319,8 +307,7 @@ if (FLOWS) {
     const env = { device, sh, page, outDir: OUT, ensureTop: ensureChromeOnTop, blocked, allowWrites: flow.allowWrites, allowPost: flow.allowPost, allowedPosts, marks, guardActive: !guardError, cal: null };
     return runFlowAndroid(env, flow, { log: (s) => console.log(s), showLabels: !PRIV });
   };
-  // Chrome on the emulator sometimes closes its tab or refuses new targets while a flow starts: ONE explicit retry on a fresh
-  // browser, always written in the flow's notes (never silent).
+  // Chrome can reject new targets during flow startup.
   const BROWSER_GONE = /has been closed|Target\.createTarget|Not supported|browser has been closed|Target closed|crashed/i;
   for (const [fi, flow] of FLOWS.flows.entries()) {
     console.log('[flow ' + (fi + 1) + '/' + FLOWS.flows.length + ']' + (PRIV ? '' : ' ' + flow.name));

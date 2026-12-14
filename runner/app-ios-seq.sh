@@ -1,24 +1,5 @@
 #!/usr/bin/env bash
-# iOS on one Mac (Codemagic M2): boots one simulator, warms its TLS trust, installs the prepared .app, then runs the
-# light-mode flows in a single Maestro session (one XCTest driver start instead of one per flow) and the dark +
-# largest-text flows after switching the simulator's look. SHARDS: JSON list of {flow, pass}. Results in
-# out/ios-light-<flow> / out/ios-dark-<flow>, one folder per flow like the GitHub shards. A shard with pass "widgets" runs
-# the widget step (runner/app-widgets.mjs) after the light flows, before the simulator switches to dark + largest text.
-# Env switches, both off on Codemagic (its behaviour is unchanged):
-#   APP_QA_EACH=1     every flow gets its own Maestro run (own driver start, junit.xml, maestro/, maestro.log, checks.txt in
-#                     out/ios-<pass>-<flow>) instead of one session split afterwards: the GitHub shards (.github/workflows/app-qa.yml)
-#                     pack several flows into one job, and a flow that breaks Maestro must not take the next ones with it.
-#   JUNIT_VERDICT=1   a failed flow is a test result in its junit.xml (read by summarize), not a failed step: exit 0 when every
-#                     flow folder has a junit.xml, else 1 (Maestro itself broke), as runner/app-ios.sh does.
-#   APP_QA_FLOW_TIMEOUT=<s>   (each mode) one Maestro run is killed after this long (default 480, or the "timeout" the tool put on the flow in
-#                     SHARDS: 2.5 x the time the flow passed in before, floor 480, cap 1200: bin/app-qa-shards.mjs flowTimeoutSeconds;
-#                     the variable, when set, wins for every flow). A timeout, or a driver that did not
-#                     start, shuts the simulator down, boots it again and retries the flow once ("infra-retry" in its checks.txt); a
-#                     retry that hangs too gets a synthetic junit.xml with the failure "infra: timeout", so every flow has a verdict.
-#   APP_QA_SHARD_MINUTES=<n>  (each mode) overall deadline of the shard (default 50, under the job's timeout-minutes 60): flows not
-#                     started by then get a "not-run" file and no junit.xml, and the script ends so the Seal step has real content.
-#   WARM_FILE=<path>  the workflow warmed the simulator's TLS trust in the background: wait for that file (at most 2 min)
-#                     instead of warming here.
+# Each flow runs as its own Maestro invocation so one failure cannot take down the rest.
 set -uo pipefail
 APP=$(find "$APP_READY" -maxdepth 1 -name "*.app" | head -1)
 [ -n "$APP" ] || { echo "no prepared .app"; exit 1; }
@@ -29,8 +10,7 @@ UDID=$(xcrun simctl list devices available -j | node runner/app-ios-device.mjs) 
 xcrun simctl boot "$UDID" || true
 xcrun simctl bootstatus "$UDID" -b > /dev/null
 xcrun simctl ui "$UDID" appearance light
-# A freshly booted simulator's trust daemon is cold: the app's first HTTPS handshake was cancelled in certificate
-# verification (2026-11-23, -1200). One HTTPS page in Safari warms it.
+# Warming the simulator's trust daemon in Safari prevents first-request TLS timeouts.
 if [ -n "${WARM_FILE:-}" ]; then
   for _ in $(seq 1 60); do [ -f "$WARM_FILE" ] && break; sleep 2; done
 else
@@ -55,8 +35,7 @@ with_timeout() { # $1 = seconds, rest = command
     alarm $t; waitpid($pid, 0); my $s = $? & 127; exit($s ? 128 + $s : $? >> 8)' "$@"
 }
 verdict() { if [ -n "${JUNIT_VERDICT:-}" ]; then for d in out/ios-*-*/; do [ -s "${d}junit.xml" ] || { echo "no junit.xml in $d"; exit 1; }; done; exit 0; fi; exit "$1"; }
-# A Maestro run that never produced a result because the machinery under it broke (the XCTest driver did not start, the simulator
-# went away), not because the app failed a step.
+# Driver startup and simulator failures leave the app without a verdict; after one retry a failing JUnit is written (synthetic_junit).
 infra_failure() { # $1 = exit code, $2 = result folder
   [ "$1" = 124 ] && return 0
   [ "$1" != 0 ] && [ ! -s "$2/junit.xml" ] && grep -qiE "unable to launch|failed to start .*driver|driver .*(did not start|not ready|timed out)|UNAVAILABLE|Connection refused|simulator .*(not booted|shut ?down)" "$2/maestro.log"
@@ -126,7 +105,6 @@ fi
 DATA=$(xcrun simctl get_app_container "$UDID" "$APP_ID" data 2>/dev/null)
 { du -sk "$APP" | awk '{print "app_kb=" $1}'
   xcrun simctl list devices | grep "$UDID" | sed 's/^ */device=/'
-  # What the selector chose from (runner/app-ios-device.mjs): a run on an odd device (2026-12-11: "iPhone Duo") is then readable from checks.txt
   xcrun simctl list devices available | sed -n 's/^ *\(iPhone[^(]*[^ (]\) (.*/available_iphone=\1/p'
   if [ -n "$DATA" ] && [ -d "$DATA/Documents/bible" ]; then
     echo "bible_dir_backup_excluded=$(xattr -p com.apple.metadata:com_apple_backup_excludeItem "$DATA/Documents/bible" >/dev/null 2>&1 && echo yes || echo no)"

@@ -1,6 +1,4 @@
-// Results of background iOS runs, one file per run so a failure nobody has read yet is never overwritten by a later run:
-// ios-result-<appId>-<run id>.json in the kit folder, written by bin/app-qa-ios-bg.mjs, reported (every unseen one) and
-// removed by the next bin/app-qa.mjs call. The older single last-ios-<appId>.json ({ ..., seen }) is still read as one entry.
+// Separate files keep later runs from overwriting unread failures.
 import fs from 'node:fs';
 import path from 'node:path';
 
