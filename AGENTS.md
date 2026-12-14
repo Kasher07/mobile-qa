@@ -16,8 +16,9 @@ Dùng Node.js 22 trở lên, cài bằng `npm ci`. Kiểm tra tài khoản `gh` 
 
 ## Kiểm tra và phát hành
 
-- Check (cổng duy nhất): `npm run check` = `node --check` mọi file .mjs và `bash -n` mọi runner/*.sh. Cần Node 22 và Bash.
-- Phát hành: `npm run ship` = check rồi `git push origin HEAD:main`. Không có bộ test và không có bước deploy; workflow chỉ chạy khi dispatch.
+- Check (cổng duy nhất): `npm run check` = `node --check` mọi file .mjs + bộ lõi `checks/core.test.mjs` (8 test, dưới 1 s) + `bash -n` mọi runner/*.sh. Cần Node 22 và Bash.
+- Phát hành: `npm run ship` = check, rồi smoke `checks/smoke.mjs` (chạy thật CLI, offline, chỉ đọc), rồi `git push origin HEAD:main`. Không có deploy; smoke đỏ thì không push (tương đương rollback).
+- `checks/` được bảo vệ: không sửa test/smoke cho qua; việc sửa đó là commit riêng có lý do.
 - Hành vi thật của runner chỉ thấy trên GitHub: sau khi đổi runner, chạy một lần `kit-heavy run -- node bin/mobile-qa.mjs <url công khai>`.
 
 ## An toàn
