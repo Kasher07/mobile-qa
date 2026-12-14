@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
 
 const args = process.argv.slice(2);
-if (args.some((a) => a !== '--dry-run')) {
+// npm 11 turns a misspelt flag given without "--" into npm_config_<flag>, so the env must be refused too.
+const strayFlag = Object.keys(process.env).some((k) => /^npm_config_dry-?run$/i.test(k) && k !== 'npm_config_dry_run');
+if (strayFlag || args.some((a) => a !== '--dry-run')) {
   console.error('Usage: npm run ship [-- --dry-run]');
   process.exit(2);
 }

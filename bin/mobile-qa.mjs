@@ -46,7 +46,7 @@ export function parseArgs(argv) {
     else if (a === '--allow-writes') opts.allowWrites = argv[++i];
     else if (a === '--file') opts.urls.push(...readUrlFile(argv[++i]));
     else if (a === '-h' || a === '--help') {
-      console.log('Usage: node bin/mobile-qa.mjs <url...> [--file F] [--platforms ios,android] [--out DIR] [--segments N] [--steps F] [--private]');
+      console.log('Usage: node bin/mobile-qa.mjs <url...> [--file F] [--platforms ios,android] [--out DIR] [--segments N] [--private]\n       node bin/mobile-qa.mjs [<url...>] --steps FLOWS.json [--allow-post PATH] [--allow-writes "reason"]  (urls optional: flows carry their own start)\n       node bin/mobile-qa.mjs --sweep-only');
       process.exit(0);
     } else if (a.startsWith('--')) throw new InputError('unknown option ' + a);
     else opts.urls.push(a);
