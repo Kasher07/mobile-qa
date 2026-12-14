@@ -19,14 +19,11 @@ const WORKFLOW = 'mobile-qa.yml';
 const SECRET = 'PRIVATE_QA_KEY';
 const DEADLINE_MS = 75 * 60000;
 export const DEFAULT_OUT = process.env.MOBILE_QA_PRIVATE_OUT || 'D:/Kit/tmp_research/mobile-qa-private';
-const LOCK_FILE = process.env.MOBILE_QA_LOCK || path.join(os.tmpdir(), 'mobile-qa-private.lock'); // the env names are for the tool's own tests
+const LOCK_FILE = process.env.MOBILE_QA_LOCK || path.join(os.tmpdir(), 'mobile-qa-private.lock');
 const LOCK_MAX_AGE_MS = DEADLINE_MS + 15 * 60000; // call deadline + cleanup time: an older lock is stale whatever its PID
-// gh is replaced by a stub script in the tool's own tests (MOBILE_QA_GH_SCRIPT); never set it otherwise.
-const ghBin = (args) => (process.env.MOBILE_QA_GH_SCRIPT ? [process.execPath, [process.env.MOBILE_QA_GH_SCRIPT, ...args]] : ['gh', args]);
-const runGh = (args, o) => { const [c, a] = ghBin(args); return execFileSync(c, a, o); };
+const runGh = (args, o) => execFileSync('gh', args, o);
 const log = (s) => console.log('[mobile-qa:private] ' + s);
-const TIME_SCALE = process.env.MOBILE_QA_TEST_FAST ? 0.005 : 1; // tests only
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms * TIME_SCALE));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ageMin = (t) => (Date.now() - Date.parse(t)) / 60000;
 
 // What the leak scan looks for in text.

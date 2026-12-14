@@ -285,7 +285,7 @@ async function doStep(env, s) {
 }
 
 // env: { device, sh, page, outDir, ensureTop, blocked (array shared with the context route), allowWrites, guardOk, deadline }
-export async function runFlowAndroid(env, flow, { log = () => {}, startedAt = Date.now(), showLabels = true } = {}) {
+export async function runFlowAndroid(env, flow, { log = () => {}, showLabels = true } = {}) {
   const dir = path.join(env.outDir, 'flows', flow.name);
   fs.mkdirSync(dir, { recursive: true });
   const res = { name: flow.name, start: flow.startShown || flow.start, steps: [], blocked: [], notes: [], probe: null, shots: [], guard: { active: !!env.guardActive, how: env.allowWrites ? 'off (writes allowed)' : 'context route: every non-GET/HEAD/OPTIONS request to any origin is aborted' + ((env.allowPost || []).length ? ' except POST to the listed paths of this origin' : '') + '; service workers blocked; WebSockets closed' }, allowWrites: env.allowWrites || null, ms: 0 };
@@ -352,6 +352,5 @@ export async function runFlowAndroid(env, flow, { log = () => {}, startedAt = Da
   res.postsAllowed = (env.allowedPosts || []).slice(allowedBefore);
   res.ms = Date.now() - t0;
   res.status = failed ? 'failed' : 'passed';
-  void startedAt;
   return res;
 }

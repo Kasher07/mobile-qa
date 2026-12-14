@@ -403,6 +403,8 @@ const countBy = (list) => {
 };
 
 // Page- and runner-controlled text: no control, invisible or bidi characters, bounded (same rules as the private-mode sanitiser).
+/** A flow that failed before or between its steps: no steps ran; blocked/postsAllowed are what the page did meanwhile. */
+export const failedFlow = (flow, error, blocked = [], postsAllowed = []) => ({ name: flow.name, start: flow.startShown, status: 'failed', error, steps: [], blocked, notes: [], shots: [], probe: null, guard: { active: false, how: 'not installed' }, allowWrites: flow.allowWrites || null, allowPost: flow.allowPost || [], postsAllowed, ms: 0 });
 export const clean = (s, max = 300) =>
   String(s ?? '')
     .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')

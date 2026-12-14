@@ -225,9 +225,6 @@ export function summarizeFlows({ outDir, platform, shards, log }) {
   return { ok, red: flows.filter((f) => f.verdict === 'red').length, noVerdict: flows.filter((f) => f.verdict === 'no verdict').length || (shards.length ? 0 : 1), flows };
 }
 
-/** Exit code of a call from its flow verdicts: 1 when any flow is red, else 2 when any has no verdict, else 0. */
-export const verdictExitCode = ({ red, noVerdict }) => (red ? 1 : noVerdict ? 2 : 0);
-
 // ---- Codemagic (free personal plan: 500 macOS M2 minutes a month, one build at a time)
 export const kitDir = () => path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.cache'), 'kit-app-qa');
 /**

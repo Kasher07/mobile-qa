@@ -5,7 +5,7 @@ import path from 'node:path';
 import { _android as android } from 'playwright-core';
 import { loadPrivateJob, installPrivateLogging, toPlaywrightCookies, isBlockedWrite, sameHost } from './private.mjs';
 import { settleProbe, waitSettled } from './lib.mjs';
-import { loadRunnerFlows, postAllowed } from './flows.mjs';
+import { loadRunnerFlows, postAllowed, failedFlow as failedFlowBase } from './flows.mjs';
 import { runFlowAndroid } from './flows-android.mjs';
 import { readUrls, slug, probe, writeResults, maxSegments, newPage, segmentPlan, saveResults, withTimeout, PAGE_LIMIT_MS, JOB_BUDGET_MS } from './lib.mjs';
 
@@ -300,7 +300,7 @@ if (FLOWS) {
   };
   await startFlowContext();
   // A failed flow still reports every POST it allowed and every request it blocked up to the failure (marks = counts before it started).
-  const failedFlow = (flow, msg, m0) => ({ name: flow.name, start: flow.startShown, status: 'failed', error: msg, steps: [], blocked: m0 ? blocked.slice(m0.blocked) : [], notes: [], shots: [], probe: null, guard: { active: false, how: 'not installed' }, allowWrites: flow.allowWrites || null, allowPost: flow.allowPost || [], postsAllowed: m0 ? allowedPosts.slice(m0.allowed) : [], ms: 0 });
+  const failedFlow = (flow, msg, m0) => failedFlowBase(flow, msg, m0 ? blocked.slice(m0.blocked) : [], m0 ? allowedPosts.slice(m0.allowed) : []);
   const runOne = async (flow) => {
     if (Date.now() - STARTED > JOB_BUDGET_MS) throw new Error('not run: the job time budget was used up');
     if (flowLaunchError) throw new Error(flowLaunchError);

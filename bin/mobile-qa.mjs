@@ -244,7 +244,7 @@ async function dispatch(chunk, i, baseId, total, extra = {}) {
     // Never retried: a POST that timed out may still have queued a run (duplicates would stay public).
     const res = await api('POST', '/repos/' + REPO + '/actions/workflows/' + WORKFLOW + '/dispatches', {
       ref: process.env.MOBILE_QA_REF || 'main', // a branch name only to test a workflow change before it is merged
-      inputs: { urls: chunk.length ? chunk.join('\n') : 'flows', flows: i === 0 ? flowsJson : '', platforms, request_id: rid, max_segments: String(opts.segments), ios_device: opts.iosDevice, ios_runner: IOS_POOLS[pool], ios_mode: opts.iosMode, test_fault: process.env.MOBILE_QA_TEST_FAULT || 'none' },
+      inputs: { urls: chunk.length ? chunk.join('\n') : 'flows', flows: i === 0 ? flowsJson : '', platforms, request_id: rid, max_segments: String(opts.segments), ios_device: opts.iosDevice, ios_runner: IOS_POOLS[pool], ios_mode: opts.iosMode },
       return_run_details: true,
     }, { retry: false });
     id = res && (res.workflow_run_id || res.id);
@@ -517,13 +517,6 @@ async function main() {
       if (r.status !== 'completed') continue;
       let conclusion = r.conclusion;
       let jobs = null;
-      if (process.env.MOBILE_QA_TEST_STARVE_IOS === '1' && r.pool === 0 && r.platforms.includes('ios')) {
-        // Fault injection for the pool fallback test: pretend GitHub never started the iOS job on the first pool.
-        jobs = ((await api('GET', '/repos/' + REPO + '/actions/runs/' + r.id + '/jobs?filter=latest')).jobs || []).map((x) =>
-          x.name === 'ios' ? Object.assign({}, x, { conclusion: 'cancelled', runner_name: '', steps: [] }) : x);
-        conclusion = 'failure';
-        log(r.rid + ': TEST: treating the iOS job as never started');
-      }
       if (conclusion !== 'success' && r.reruns < MAX_RERUNS) {
         if (!jobs) jobs = (await api('GET', '/repos/' + REPO + '/actions/runs/' + r.id + '/jobs?filter=latest')).jobs || [];
         const act = starvedAction(jobs, r.pool, IOS_POOLS.length);
@@ -534,7 +527,6 @@ async function main() {
           r.replaced = true;
           r.finished = true;
           log(r.rid + ': GitHub gave no runner to ' + act.redo + ' on ' + IOS_POOLS[r.pool] + ', moving it to ' + IOS_POOLS[r.pool + 1]);
-          if (process.env.MOBILE_QA_TEST_STARVE_IOS === '1') for (const p of act.redo.split(',')) fs.rmSync(path.join(r.dir, p), { recursive: true, force: true }); // the injected job really ran: drop its output like a starved job has none
           await dispatch(r.chunk, r.i, baseId, r.total, { suffix: '-p' + (r.pool + 1), platforms: act.redo, pool: r.pool + 1, dir: path.join(r.dir, 'on-' + IOS_POOLS[r.pool + 1]) });
           continue;
         }

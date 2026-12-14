@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadPrivateJob, installPrivateLogging, toWebDriverCookies, cookieTargetOk } from './private.mjs';
 import { settleProbe, waitSettled } from './lib.mjs';
-import { loadRunnerFlows } from './flows.mjs';
+import { loadRunnerFlows, failedFlow } from './flows.mjs';
 import { runFlowIos } from './flows-ios.mjs';
 import { readUrls, slug, probe, sleep, writeResults, maxSegments, newPage, segmentPlan, saveResults, JOB_BUDGET_MS } from './lib.mjs';
 
@@ -417,7 +417,7 @@ if (FLOWS && FLOWS.noWrites) {
       const env = { wd, sid, exec, sleep, shot, outDir: OUT, allowWrites: flow.allowWrites, allowPost: flow.allowPost, afterStart };
       r = await runFlowIos(env, flow, { log: (s) => console.log(s), showLabels: !PRIV });
     } catch (e) {
-      r = { name: flow.name, start: flow.startShown, status: 'failed', error: String((e && e.message) || e).split('\n')[0].slice(0, 300), steps: [], blocked: [], notes: [], shots: [], probe: null, guard: { active: false, how: 'not installed' }, allowWrites: flow.allowWrites || null, allowPost: flow.allowPost || [], postsAllowed: [], ms: 0 };
+      r = failedFlow(flow, String((e && e.message) || e).split('\n')[0].slice(0, 300));
     }
     results.flows.push(r);
     saveResults(OUT, results);
