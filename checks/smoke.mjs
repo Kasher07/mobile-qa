@@ -1,4 +1,5 @@
 // Smoke: no deployment exists (dispatch-only workflows), so this is a quick REAL run of the CLI entry points, offline and read-only.
+// MOBILE_QA_ACCOUNT names a non-existent account, so a regressed refusal fails at the token step instead of starting a run.
 // It never dispatches a workflow and never touches GitHub. Protected: do not loosen to pass (see AGENTS.md).
 import { spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const run = (args, env = {}) => spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 20000, env: { ...process.env, ...env } });
+const run = (args, env = {}) => spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 20000, env: { ...process.env, MOBILE_QA_ACCOUNT: 'mq-smoke-no-such-account', ...env } });
 const out = (r) => (r.stdout || '') + (r.stderr || '');
 let failed = 0;
 const check = (name, ok, detail) => {
