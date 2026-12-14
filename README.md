@@ -49,7 +49,7 @@ With `--steps` the default platform is Android; ask for iOS explicitly (it is sl
 | `{"back": true}` / `{"forward": true}` | browser history |
 | `{"scroll": {"to": "#x"}}` / `{"scroll": {"by": 600}}` | into view / pixels |
 | `{"swipe": {"on": ".carousel", "direction": "left"}}` | or `{"from": [0.8, 0.5], "to": [0.2, 0.5]}` as fractions of the screen |
-| `{"wait": {"selector": "#x", "state": "visible"}}` / `{"wait": {"ms": 500}}` | wait (max 20 s / 10 s); states visible, gone, text, timeout |
+| `{"wait": {"selector": "#x", "state": "visible"}}` / `{"wait": {"ms": 500}}` | wait (max 20 s / 10 s); `state` is `visible` or `gone`; optional `timeout` in ms |
 | `{"expect": {"selector": "#x", "visible": true}}` | also `"count": 3`, `"inViewport": true` |
 | `{"shot": "name"}` | an extra named screenshot |
 

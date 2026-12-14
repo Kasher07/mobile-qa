@@ -14,6 +14,6 @@
   },
   "scripts": {
     "check": "node scripts/check.mjs",
-    "ship": "npm run check && git push origin HEAD:main"
+    "ship": "node scripts/ship.mjs"
   }
 }

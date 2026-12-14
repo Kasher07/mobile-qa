@@ -1,0 +1,12 @@
+import { execFileSync } from 'node:child_process';
+
+const dry = process.argv.includes('--dry-run') || process.env.npm_config_dry_run === 'true';
+const dirty = () => execFileSync('git', ['status', '--porcelain', '--untracked-files=all']).length > 0;
+const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+if (dirty()) throw new Error('Refusing to ship a dirty working tree.');
+const sha = head();
+execFileSync(process.execPath, ['scripts/check.mjs'], { stdio: 'inherit' });
+if (dirty() || head() !== sha) throw new Error('Tree or HEAD changed during check; refusing to push.');
+const push = ['push', 'origin', 'HEAD:main'];
+if (dry) console.log('Dry run: git ' + push.join(' '));
+else execFileSync('git', push, { stdio: 'inherit' });
