@@ -7,6 +7,8 @@ if (dirty()) throw new Error('Refusing to ship a dirty working tree.');
 const sha = head();
 execFileSync(process.execPath, ['scripts/check.mjs'], { stdio: 'inherit' });
 if (dirty() || head() !== sha) throw new Error('Tree or HEAD changed during check; refusing to push.');
+// No deployment exists: the smoke is a quick real run of the CLI. Red = nothing is pushed (the equivalent of a rollback).
+execFileSync(process.execPath, ['checks/smoke.mjs'], { stdio: 'inherit' });
 const push = ['push', 'origin', 'HEAD:main'];
 if (dry) console.log('Dry run: git ' + push.join(' '));
 else execFileSync('git', push, { stdio: 'inherit' });
