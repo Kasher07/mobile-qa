@@ -5,8 +5,6 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { perfLines } from '../runner/perf-gfx.mjs';
-import { startupLine } from '../runner/perf-start.mjs';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
@@ -200,9 +198,6 @@ export function summarizeFlows({ outDir, platform, shards, log }) {
     const ck = path.join(dir, 'checks.txt');
     if (!checked && fs.existsSync(ck)) { log(platform + ' checks:\n' + fs.readFileSync(ck, 'utf8').trim()); checked = true; }
     const j = path.join(dir, 'junit.xml');
-    // --perf: the frame-time rows the shard captured (runner/perf-gfx.mjs), one line per label
-    try { for (const line of perfLines(JSON.parse(fs.readFileSync(path.join(dir, 'perf', 'perf.json'), 'utf8')))) log(platform + '/' + sh.pass + ' ' + sh.flow + ' ' + line); } catch { /* no perf capture */ }
-    try { log(platform + '/' + sh.pass + ' ' + sh.flow + ' ' + startupLine(JSON.parse(fs.readFileSync(path.join(dir, 'perf', 'startup.json'), 'utf8')))); } catch { /* no cold-start capture */ }
     const key = platform + '/' + sh.pass + ' ' + sh.flow;
     if (!fs.existsSync(j)) {
       log(key + ': no results');

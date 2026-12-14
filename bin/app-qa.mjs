@@ -7,7 +7,7 @@
 //
 // Usage: node bin/app-qa.mjs --app <expo project dir> [--changed | --flows a,b [--dark a,b]] [--platforms ios,android]
 //        [--ios background|wait] [--ios-on codemagic|codemagic:<n>|github] [--full] [--out DIR] [--app-id <id>] [--keep]
-//        [--widgets all|Name,...] [--perf] [--max-min N] [--ios-shards N] [--ios-device iphone|ipad]
+//        [--widgets all|Name,...] [--max-min N] [--ios-shards N] [--ios-device iphone|ipad]
 //   --max-min N  (env APP_QA_MAX_MIN) stop this call by itself after N minutes, lock wait included: it cancels its own run, gives the
 //              lock back and exits 2 ("could not check"). A caller that kills the call at its own time limit leaves the run and the
 //              lock behind (PTH 2026-12-03); give N a few minutes less than that limit.
@@ -15,14 +15,6 @@
 //              simulator, installing the app once and running its flows one after another (a job of its own per flow paid ~9 min of Mac
 //              setup each, and GitHub starts only ~4 macOS jobs at once). Balanced by the flow durations of the last run (kept in
 //              the kit folder), an even split before that. Codemagic runs every flow in one session and ignores it.
-//   --perf     Android only, off by default: frame times of the flows from `dumpsys gfxinfo` (janky %, p50/p90/p95/p99, slow UI /
-//              draw counts): the whole flow, plus every label the flow asks for with
-//              `- evalScript: ${http.get('http://127.0.0.1:18765/reset?label=x')}` ... `/dump?label=x`. It also puts the
-//              emulator's animation scales back to 1.0 (the CI emulator has 0, which Reanimated reads as "reduce motion").
-//              It also measures COLD START before the flow: the first launch after install, then 5 cold starts (am start -W
-//              TotalTime/WaitTime, plus every "<X>PERF mark=<name> ms=<n>" line the app logs to ReactNativeJS): perf/startup.json.
-//              Results: <out>/android-<pass>-<flow>/perf/{perf.json,startup.json,perf.md,gfxinfo-<label>.txt}; the summary prints them.
-//              How: runner/perf-gfx.mjs, runner/perf-start.mjs, runner/app-android.sh.
 //   --changed  only the flows the files changed since that platform's last passing run need (.maestro/flows-map.json);
 //              nothing changed that a flow covers = no run at all
 //   --flows    these flows (light), --dark these again in dark mode with the largest text
@@ -71,7 +63,7 @@ const log = makeLog('app-qa');
 const FLOWS_RE = /^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$/;
 
 function parseArgs(argv) {
-  const o = { app: null, platforms: 'ios,android', out: null, appId: null, keep: false, iosRunner: 'macos-26', flows: null, dark: null, changed: false, full: false, iosOn: null, ios: 'background', iosWhen: 'always', unitCovered: null, lang: 'en', planOnly: false, widgets: null, perf: false, iosShards: null, iosDevice: 'iphone' };
+  const o = { app: null, platforms: 'ios,android', out: null, appId: null, keep: false, iosRunner: 'macos-26', flows: null, dark: null, changed: false, full: false, iosOn: null, ios: 'background', iosWhen: 'always', unitCovered: null, lang: 'en', planOnly: false, widgets: null, iosShards: null, iosDevice: 'iphone' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--app') o.app = argv[++i];
@@ -91,7 +83,6 @@ function parseArgs(argv) {
     else if (a === '--lang') o.lang = argv[++i];
     else if (a === '--plan-only') o.planOnly = true;
     else if (a === '--widgets') o.widgets = argv[++i];
-    else if (a === '--perf') o.perf = true;
     else if (a === '--ios-device') o.iosDevice = checkIosDevice(argv[++i]);
     else if (a === '--ios-shards') o.iosShards = argv[++i];
     else if (a === '--max-min') o.maxMin = argv[++i];
@@ -107,7 +98,6 @@ function parseArgs(argv) {
   if (o.changed && o.flows) throw new Error('--changed and --flows exclude each other');
   o.iosShards = parseShardCount(o.iosShards ?? process.env.APP_QA_IOS_SHARDS);
   if (o.maxMin != null && !(Number(o.maxMin) > 0)) throw new Error('--max-min takes a number of minutes');
-  if (o.perf && !o.platforms.includes('android')) throw new Error('--perf measures the Android emulator: add android to --platforms');
   if (o.widgets != null && !/^(all|[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*)$/.test(o.widgets)) throw new Error('--widgets takes all or widget names, comma-separated');
   return o;
 }
@@ -616,7 +606,7 @@ try {
     // MOBILE_QA_REF: run the workflow (and its runner scripts) of another branch, to try a change of this tool before it reaches main.
     clock.start('dispatch');
     await retryInfraOnce(async () => gh(['workflow', 'run', WORKFLOW, '-R', REPO, ...(process.env.MOBILE_QA_REF ? ['--ref', process.env.MOBILE_QA_REF] : []), '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
-      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'ios_groups=' + JSON.stringify(iosGroups), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : []), ...(opts.perf ? ['-f', 'perf=1'] : [])]), { log, label: 'dispatch', canRetry: () => { try { runId = findRun(); } catch { /* unknown: retry */ } return !runId; } }); // a response lost after GitHub took the dispatch must not start a second run
+      '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'ios_groups=' + JSON.stringify(iosGroups), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : [])]), { log, label: 'dispatch', canRetry: () => { try { runId = findRun(); } catch { /* unknown: retry */ } return !runId; } }); // a response lost after GitHub took the dispatch must not start a second run
     for (let t = 0; !runId && t < 24; t++) { await sleep(3000); runId = findRun(); }
     if (!runId) throw new Error('run not found');
     log('run ' + rid + ': https://github.com/' + REPO + '/actions/runs/' + runId);
