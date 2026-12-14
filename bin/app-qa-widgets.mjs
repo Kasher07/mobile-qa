@@ -1,6 +1,5 @@
 // app-qa --widgets: which home-screen and lock-screen widgets an Expo app declares (the `expo-widgets` config plugin in
-// app.json), as the WIDGETS plan the runner's widget step (runner/app-widgets.mjs) works from. Pure; tested in
-// test/app-qa-widgets.test.mjs.
+// app.json), as the WIDGETS plan the runner's widget step (runner/app-widgets.mjs) works from. Pure.
 
 const HOME = ['systemSmall', 'systemMedium', 'systemLarge', 'systemExtraLarge'];
 const LOCK = ['accessoryCircular', 'accessoryRectangular', 'accessoryInline'];

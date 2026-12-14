@@ -1,5 +1,5 @@
 // app-qa phases: dispatch -> wait -> collect, the exit-code contract, the preflight and the infra-retry rule.
-// Pure helpers (no network, no process.exit) so test/app-qa-phases.test.mjs can pin them; bin/app-qa.mjs wires them in.
+// Pure helpers (no network, no process.exit); bin/app-qa.mjs wires them in.
 //
 // Exit codes: 0 pass, 1 a test (flow) failed, 2 infra / could not check (no verdict, bad prerequisite, error),
 //             75 unavailable (the remote side cannot take the run at all: no GitHub login, repo or workflow unreachable,

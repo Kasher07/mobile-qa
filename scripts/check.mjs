@@ -8,11 +8,5 @@ for (const dir of ['bin', 'runner', 'scripts']) {
 }
 
 for (const file of readdirSync('runner').filter(name => name.endsWith('.sh'))) {
-  try {
-    execFileSync('bash', ['-n', 'runner/' + file], { stdio: 'inherit' });
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    console.warn('Bash unavailable, skipping shell syntax checks.');
-    break;
-  }
+  execFileSync('bash', ['-n', 'runner/' + file], { stdio: 'inherit' }); // fails when bash is missing: no silent skip
 }

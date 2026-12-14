@@ -12,26 +12,13 @@ Dùng Node.js 22 trở lên, cài bằng `npm ci`. Kiểm tra tài khoản `gh` 
 - Mã thoát 0 là đạt, 1 là có lỗi được phát hiện, 2 là đầu vào sai hoặc thiếu kết luận.
   Riêng app-qa dùng 75 khi dịch vụ hoặc runner không sẵn sàng. Không tính 75 là đạt.
 - `runner/` chứa mã chạy trên máy CI và bộ đọc kịch bản `flows.mjs`.
-  `test/` chứa kiểm thử Node, `examples/` chứa kịch bản JSON, `docs/fixtures/` chứa trang mẫu.
-- Trên Windows, giữ LF cho mọi file `.sh` theo `.gitattributes`. CRLF làm sai ranh giới
-  hàm Bash mà test iOS trích xuất. Kiểm tra bằng `git ls-files --eol runner/*.sh`.
+- Trên Windows, giữ LF cho mọi file `.sh` theo `.gitattributes`. CRLF làm hỏng script Bash trên runner. Kiểm tra bằng `git ls-files --eol runner/*.sh`.
 
 ## Kiểm tra và phát hành
 
-Chạy từ thư mục gốc. Bọc bộ test, E2E, trình duyệt và phát hành bằng `kit-heavy`.
-Ví dụ trong PowerShell dùng `& C:/Users/baotr/.claude/tools/kit-heavy/kit-heavy.cmd run --label mobile-qa:nightly -- npm.cmd run nightly`.
-
-| Lệnh | Phạm vi |
-| --- | --- |
-| `npm run check` | Kiểm tra cú pháp JS trong bin, runner, scripts và shell trong runner nếu có Bash. |
-| `npm run verify:changed` | Chạy check rồi chọn test theo thay đổi so với origin/main, kể cả file mới. Đổi package, lockfile, .gitattributes hoặc workflow thì chạy cả bộ. |
-| `npm test` | Chạy test/*.test.mjs bằng Node. |
-| `npm run e2e` | Dùng HTTP nội bộ để kiểm tra hai trang mẫu, CLI và các kịch bản JSON, không gọi GitHub. |
-| `npm run nightly` | Chạy lần lượt check, test và e2e. |
-| `npm run ship -- --dry-run` | Yêu cầu cây làm việc sạch, chạy check và test rồi in lệnh push. |
-| `npm run ship` | Cùng điều kiện trên, sau đó chạy git push origin HEAD:main. |
-
-Push lên main kích hoạt `.github/workflows/test.yml`. Repo không có bước triển khai riêng.
+- Check (cổng duy nhất): `npm run check` = `node --check` mọi file .mjs và `bash -n` mọi runner/*.sh. Cần Node 22 và Bash.
+- Phát hành: `npm run ship` = check rồi `git push origin HEAD:main`. Không có bộ test và không có bước deploy; workflow chỉ chạy khi dispatch.
+- Hành vi thật của runner chỉ thấy trên GitHub: sau khi đổi runner, chạy một lần `kit-heavy run -- node bin/mobile-qa.mjs <url công khai>`.
 
 ## An toàn
 

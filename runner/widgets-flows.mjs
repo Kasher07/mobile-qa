@@ -1,5 +1,4 @@
-// Maestro flows the widget step (runner/app-widgets.mjs) generates, and its junit. Pure; tested in
-// test/app-qa-widgets.test.mjs. The iOS flows drive SpringBoard (English iPhone 17 Pro simulator, iOS 26.5) with the
+// Maestro flows the widget step (runner/app-widgets.mjs) generates, and its junit. Pure. The iOS flows drive SpringBoard (English iPhone 17 Pro simulator, iOS 26.5) with the
 // labels in LABELS. Three probes (2026-11-26) showed: Maestro sees and taps SpringBoard, but its longPressOn does nothing
 // on the home screen (it works on the lock screen); a zero-length 2.5 s swipe on a dock icon opens the icon menu with
 // "Edit Home Screen"; the lock-screen editor shows "ADD WIDGETS". The steps after the icon menu (Edit > Add Widget >
