@@ -65,10 +65,10 @@ jobs:
     runs-on: ${{ inputs.ios_runner || 'macos-26' }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
       - name: Fetch and decrypt the app
@@ -78,7 +78,7 @@ jobs:
           SHELL_PLATFORM: ios
         run: node runner/app-fetch.mjs
       # Lockfile keys prevent duplicate npm archives from exhausting the shared cache.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json') }}
@@ -87,7 +87,7 @@ jobs:
         working-directory: app
         run: npm ci --no-audit --no-fund --loglevel=error --prefer-offline
       # Only public pod sources belong in this unencrypted cache.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: ${{ !contains(inputs.reuse, 'ios') }}
         with:
           path: ~/Library/Caches/CocoaPods
@@ -97,7 +97,7 @@ jobs:
         if: contains(inputs.reuse, 'ios')
         run: bash runner/app-js-ios.sh
       # Build logs and compiled objects can expose private app code, so both require encryption.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         id: cc
         if: ${{ !contains(inputs.reuse, 'ios') }}
         with:
@@ -159,7 +159,7 @@ jobs:
           [ -n "$APP" ] || { echo "no .app"; exit 1; }
           tar -czf "$RUNNER_TEMP/app.tgz" -C "$(dirname "$APP")" "$(basename "$APP")" -C "$PWD/app" .maestro
           node runner/app-crypt.mjs seal "$RUNNER_TEMP/app.tgz" sealed/app-ios.enc
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: app-ios
           path: sealed/app-ios.enc
@@ -173,7 +173,7 @@ jobs:
           mkdir -p out/build-ios && cp "$RUNNER_TEMP"/*.log out/build-ios/ 2>/dev/null || true
           node runner/app-seal.mjs out/build-ios
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: build-ios
           path: sealed/build-ios.enc
@@ -196,7 +196,7 @@ jobs:
       IOS_DEVICE: ${{ matrix.device }}
       SHARDS: ${{ matrix.shards }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Boot the simulator early
@@ -208,7 +208,7 @@ jobs:
             xcrun simctl terminate $UDID com.apple.mobilesafari; touch $RUNNER_TEMP/warm" > /dev/null 2>&1 &
           # Restoring the Maestro zip from cache can take as long as downloading it.
           nohup bash runner/app-maestro-install.sh fetch > /dev/null 2>&1 &
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: app-ios
           path: sealed
@@ -234,7 +234,7 @@ jobs:
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
         run: node runner/app-seal.mjs out "ios-shard-${{ matrix.id }}"
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: res-ios-shard-${{ matrix.id }}
           path: sealed/ios-shard-${{ matrix.id }}.enc
@@ -248,7 +248,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Free disk space (Gradle needs room)
@@ -256,11 +256,11 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || true
           df -h /
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
       - name: Fetch and decrypt the app
@@ -270,7 +270,7 @@ jobs:
           SHELL_PLATFORM: android
         run: node runner/app-fetch.mjs
       # Lockfile keys prevent duplicate npm archives from exhausting the shared cache.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json') }}
@@ -286,7 +286,7 @@ jobs:
         working-directory: app
         run: npx expo prebuild --platform android --no-install > "$RUNNER_TEMP/prebuild.log" 2>&1 || { echo "prebuild failed"; exit 1; }
       # Only public dependencies belong in this unencrypted cache.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: ${{ !contains(inputs.reuse, 'android') }}
         with:
           path: |
@@ -295,7 +295,7 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('app/android/gradle/wrapper/gradle-wrapper.properties', 'app/package-lock.json') }}
           restore-keys: gradle-${{ runner.os }}-
       # Compile caches contain private app code and require encryption.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: ${{ !contains(inputs.reuse, 'android') }}
         with:
           path: sealed-cache/build-android.enc
@@ -350,7 +350,7 @@ jobs:
           [ -n "$APK" ] || { echo "no APK"; exit 1; }
           tar -czf "$RUNNER_TEMP/app.tgz" -C "$(dirname "$APK")" "$(basename "$APK")" -C "$PWD/app" .maestro
           node runner/app-crypt.mjs seal "$RUNNER_TEMP/app.tgz" sealed/app-android.enc
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: app-android
           path: sealed/app-android.enc
@@ -364,7 +364,7 @@ jobs:
           mkdir -p out/build-android && cp "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/*.html out/build-android/ 2>/dev/null || true
           node runner/app-seal.mjs out/build-android
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: build-android
           path: sealed/build-android.enc
@@ -385,14 +385,14 @@ jobs:
       FLOW: ${{ matrix.flow }}
       PASS: ${{ matrix.pass }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: ${{ !contains(inputs.reuse, 'android') }}
         with:
           name: app-android
@@ -404,7 +404,7 @@ jobs:
         run: |
           node runner/app-crypt.mjs open sealed/app-android.enc "$RUNNER_TEMP/app.tgz"
           mkdir -p "$RUNNER_TEMP/ready" && tar -xzf "$RUNNER_TEMP/app.tgz" -C "$RUNNER_TEMP/ready"
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: contains(inputs.reuse, 'android')
         with:
           node-version: 26
@@ -415,7 +415,7 @@ jobs:
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
           SHELL_PLATFORM: android
         run: node runner/app-fetch.mjs
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: contains(inputs.reuse, 'android')
         with:
           path: ~/.npm
@@ -429,7 +429,7 @@ jobs:
           bash runner/app-js-android.sh
           APK=$(ls app/android/app/build/outputs/apk/release/*.apk | head -1)
           mkdir -p "$RUNNER_TEMP/ready" && cp "$APK" "$RUNNER_TEMP/ready/" && cp -r app/.maestro "$RUNNER_TEMP/ready/"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/maestro-cache
           key: maestro-${{ env.MAESTRO_VERSION }}-${{ runner.os }}
@@ -460,7 +460,7 @@ jobs:
           APP_QA_KEY: ${{ secrets.APP_QA_KEY }}
         run: node runner/app-seal.mjs "out/android-$PASS-$FLOW"
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: res-android-${{ matrix.pass }}-${{ matrix.flow }}
           path: sealed/android-${{ matrix.pass }}-${{ matrix.flow }}.enc
