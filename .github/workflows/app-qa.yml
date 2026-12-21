@@ -51,8 +51,8 @@ env:
   APP_ID: ${{ inputs.app_id }}
   REUSE: ${{ inputs.reuse }}
   WIDGETS: ${{ inputs.widgets }}
-  MAESTRO_VERSION: cli-2.12.1
-  MAESTRO_SHA256: 54dbb0716425626604973cbb374c585ca30272375d9ce15177a1152765ddd9d7
+  MAESTRO_VERSION: cli-2.14.0
+  MAESTRO_SHA256: 8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500
   MAESTRO_CLI_NO_ANALYTICS: '1'
   EXPO_NO_TELEMETRY: '1'
   CI: '1'
@@ -441,7 +441,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Run the flow on the Android emulator
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           # Pixel Launcher can freeze over the app on CPU-rendered emulators.

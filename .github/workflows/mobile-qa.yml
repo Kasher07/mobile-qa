@@ -61,15 +61,15 @@ jobs:
       IOS_DEVICE: ${{ inputs.ios_device }}
       JOB_BUDGET_MIN: '36'
       IOS_MODE: ${{ inputs.ios_mode || 'webdriver' }}
-      AXE_URL: https://github.com/cameroncooke/AXe/releases/download/v2.0.4/AXe-macOS-v2.0.4-universal.tar.gz
-      AXE_SHA256: 3178ec66d9ff46455fec737debad719c41cab16edb1435b2c721e07760a208c3
+      AXE_URL: https://github.com/cameroncooke/AXe/releases/download/v2.3.0/AXe-macOS-v2.3.0-universal.tar.gz
+      AXE_SHA256: 30ce35792b98bf65374383ff68c764a55241402b4948f8bf660b156ddcb0357a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
       - name: Install AXe (pinned release, sha256 checked; closes Safari's first-run tip)
         continue-on-error: true
         run: |
@@ -126,7 +126,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Enable KVM
@@ -145,7 +145,7 @@ jobs:
           key: avd-35-google_apis-x86_64-pixel_7-v2
       - name: Create AVD snapshot (cache miss only)
         if: steps.avd-cache.outputs.cache-hit != 'true'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           target: google_apis
@@ -166,7 +166,7 @@ jobs:
         id: emu1
         if: inputs.private_job == ''
         continue-on-error: true
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           target: google_apis
@@ -180,7 +180,7 @@ jobs:
       # Google's emulator download can return an incomplete zip.
       - name: Chrome on Android emulator (retry after a setup failure)
         if: inputs.private_job == '' && steps.emu1.outcome == 'failure'
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           target: google_apis
@@ -199,7 +199,7 @@ jobs:
           PRIVATE_JOB: ${{ inputs.private_job }}
           PRIVATE_RID: ${{ inputs.request_id }}
           PRIVATE_QA_KEY: ${{ secrets.PRIVATE_QA_KEY }}
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           target: google_apis
@@ -215,7 +215,7 @@ jobs:
           PRIVATE_JOB: ${{ inputs.private_job }}
           PRIVATE_RID: ${{ inputs.request_id }}
           PRIVATE_QA_KEY: ${{ secrets.PRIVATE_QA_KEY }}
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           target: google_apis
