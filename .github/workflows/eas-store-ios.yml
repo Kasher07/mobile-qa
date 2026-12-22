@@ -43,15 +43,14 @@ jobs:
           ASSET_TAG: ${{ inputs.asset_tag }}
         run: node runner/app-fetch.mjs
       - name: Install dependencies
-        working-directory: app
-        run: npm ci --no-audit --no-fund --loglevel=error > "$RUNNER_TEMP/npm.log" 2>&1 || { echo "npm ci failed"; exit 1; }
+        run: bash runner/app-install.sh > "$RUNNER_TEMP/install.log" 2>&1 || { echo "install failed"; exit 1; }
       # Compiled pods can contain private code, so only encrypted cache files may leave the runner.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: sealed-cache/ccache-store.enc
-          key: ccache-store-${{ hashFiles('app/package-lock.json') }}-${{ github.run_id }}
+          key: ccache-store-${{ hashFiles('app/package-lock.json', 'app/pnpm-lock.yaml') }}-${{ github.run_id }}
           restore-keys: |
-            ccache-store-${{ hashFiles('app/package-lock.json') }}-
+            ccache-store-${{ hashFiles('app/package-lock.json', 'app/pnpm-lock.yaml') }}-
             ccache-store-
       - name: Compile cache (install ccache, open the sealed cache, pod wrapper)
         env:

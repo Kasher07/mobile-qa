@@ -27,7 +27,7 @@ workflows:
           UDID=$(xcrun simctl list devices available -j | node runner/app-ios-device.mjs) || exit 1
           xcrun simctl boot "$UDID" || true
       - name: Install dependencies
-        script: cd app && env -u APP_QA_KEY npm ci --no-audit --no-fund --loglevel=error
+        script: env -u APP_QA_KEY bash runner/app-install.sh
       - name: Prepare the app (JS repack or native build)
         script: |
           set -euo pipefail
@@ -91,7 +91,7 @@ workflows:
           mkdir -p /tmp/store
           RUNNER_TEMP=/tmp/store env -u EXPO_TOKEN node runner/app-fetch.mjs
       - name: Install dependencies
-        script: cd app && env -u APP_QA_KEY -u EXPO_TOKEN npm ci --no-audit --no-fund --loglevel=error
+        script: env -u APP_QA_KEY -u EXPO_TOKEN bash runner/app-install.sh
       - name: Build the signed .ipa (eas build --local)
         script: |
           cd app
@@ -131,7 +131,7 @@ workflows:
           mkdir -p /tmp/store
           RUNNER_TEMP=/tmp/store env -u EXPO_TOKEN node runner/app-fetch.mjs
       - name: Install dependencies
-        script: cd app && env -u APP_QA_KEY -u EXPO_TOKEN npm ci --no-audit --no-fund --loglevel=error
+        script: env -u APP_QA_KEY -u EXPO_TOKEN bash runner/app-install.sh
       - name: Build the signed .aab (eas build --local)
         script: |
           cd app

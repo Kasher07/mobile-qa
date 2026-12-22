@@ -80,18 +80,19 @@ jobs:
       # Lockfile keys prevent duplicate npm archives from exhausting the shared cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json') }}
+          path: |
+            ~/.npm
+            ~/.pnpm-store
+          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json', 'app/pnpm-lock.yaml') }}
           restore-keys: npm-${{ runner.os }}-
       - name: Install dependencies
-        working-directory: app
-        run: npm ci --no-audit --no-fund --loglevel=error --prefer-offline
+        run: bash runner/app-install.sh
       # Only public pod sources belong in this unencrypted cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: ${{ !contains(inputs.reuse, 'ios') }}
         with:
           path: ~/Library/Caches/CocoaPods
-          key: pods-${{ runner.os }}-${{ hashFiles('app/ios/Podfile.lock', 'app/package-lock.json') }}
+          key: pods-${{ runner.os }}-${{ hashFiles('app/ios/Podfile.lock', 'app/package-lock.json', 'app/pnpm-lock.yaml') }}
           restore-keys: pods-${{ runner.os }}-
       - name: Reuse the earlier build, rebuild only the JS
         if: contains(inputs.reuse, 'ios')
@@ -102,9 +103,9 @@ jobs:
         if: ${{ !contains(inputs.reuse, 'ios') }}
         with:
           path: sealed-cache/ccache-ios.enc
-          key: ccache-ios-${{ hashFiles('app/package-lock.json') }}-${{ github.run_id }}
+          key: ccache-ios-${{ hashFiles('app/package-lock.json', 'app/pnpm-lock.yaml') }}-${{ github.run_id }}
           restore-keys: |
-            ccache-ios-${{ hashFiles('app/package-lock.json') }}-
+            ccache-ios-${{ hashFiles('app/package-lock.json', 'app/pnpm-lock.yaml') }}-
             ccache-ios-
       - name: Compile cache (install ccache, open the sealed cache)
         if: ${{ !contains(inputs.reuse, 'ios') }}
@@ -272,12 +273,13 @@ jobs:
       # Lockfile keys prevent duplicate npm archives from exhausting the shared cache.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json') }}
+          path: |
+            ~/.npm
+            ~/.pnpm-store
+          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json', 'app/pnpm-lock.yaml') }}
           restore-keys: npm-${{ runner.os }}-
       - name: Install dependencies
-        working-directory: app
-        run: npm ci --no-audit --no-fund --loglevel=error --prefer-offline
+        run: bash runner/app-install.sh
       - name: Reuse the earlier build, rebuild only the JS
         if: contains(inputs.reuse, 'android')
         run: bash runner/app-js-android.sh
@@ -292,16 +294,16 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/gradle/wrapper/gradle-wrapper.properties', 'app/package-lock.json') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/gradle/wrapper/gradle-wrapper.properties', 'app/package-lock.json', 'app/pnpm-lock.yaml') }}
           restore-keys: gradle-${{ runner.os }}-
       # Compile caches contain private app code and require encryption.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: ${{ !contains(inputs.reuse, 'android') }}
         with:
           path: sealed-cache/build-android.enc
-          key: build-android-${{ hashFiles('app/package-lock.json') }}-${{ github.run_id }}
+          key: build-android-${{ hashFiles('app/package-lock.json', 'app/pnpm-lock.yaml') }}-${{ github.run_id }}
           restore-keys: |
-            build-android-${{ hashFiles('app/package-lock.json') }}-
+            build-android-${{ hashFiles('app/package-lock.json', 'app/pnpm-lock.yaml') }}-
             build-android-
       - name: Compile cache (install ccache, open the sealed cache)
         if: ${{ !contains(inputs.reuse, 'android') }}
@@ -418,14 +420,16 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: contains(inputs.reuse, 'android')
         with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json') }}
+          path: |
+            ~/.npm
+            ~/.pnpm-store
+          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json', 'app/pnpm-lock.yaml') }}
           restore-keys: npm-${{ runner.os }}-
       # The app's own packages install and run without the key or the token in their environment.
       - name: Swap the new JS into the kept build
         if: contains(inputs.reuse, 'android')
         run: |
-          ( cd app && npm ci --no-audit --no-fund --loglevel=error --prefer-offline )
+          bash runner/app-install.sh
           bash runner/app-js-android.sh
           APK=$(ls app/android/app/build/outputs/apk/release/*.apk | head -1)
           mkdir -p "$RUNNER_TEMP/ready" && cp "$APK" "$RUNNER_TEMP/ready/" && cp -r app/.maestro "$RUNNER_TEMP/ready/"

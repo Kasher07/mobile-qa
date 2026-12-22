@@ -93,4 +93,6 @@ Android always runs on the GitHub emulator (one job per flow). iOS picks a runne
 
 `--widgets` adds one step per platform that puts the app's `expo-widgets` widgets on the device and photographs them (`runner/app-widgets.mjs`; results in `<out>/<platform>-widgets-home/`). Android binds the real widgets through a small host app (`runner/widget-host`) in light and dark. iOS drives SpringBoard with Maestro and is unproven.
 
-Caches: downloads six at a time; npm, Gradle, CocoaPods and Maestro caches. Anything the app's code went into (ccache, Gradle build cache) is stored only as ONE encrypted file (`runner/app-cache.mjs`, key `app-qa-cache.key` in the kit folder, repo secret `APP_QA_CACHE_KEY`), never as a directory. No key or a cache that does not open means a cold build, never a failed one. `eas-store-ios.yml` uses the same cache through `runner/pod-ccache.sh`.
+Packages: the app's lockfile decides (`runner/app-install.sh`): `pnpm-lock.yaml` installs with the pnpm of its `packageManager`, `package-lock.json` with `npm ci`.
+
+Caches: downloads six at a time; npm, pnpm, Gradle, CocoaPods and Maestro caches. Anything the app's code went into (ccache, Gradle build cache) is stored only as ONE encrypted file (`runner/app-cache.mjs`, key `app-qa-cache.key` in the kit folder, repo secret `APP_QA_CACHE_KEY`), never as a directory. No key or a cache that does not open means a cold build, never a failed one. `eas-store-ios.yml` uses the same cache through `runner/pod-ccache.sh`.
