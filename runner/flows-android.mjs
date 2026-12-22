@@ -34,7 +34,7 @@ async function calibrate(env) {
     () =>
       new Promise((resolve) => {
         const d = document.createElement('div');
-        d.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483647;background:transparent;touch-action:none';
+        d.style.cssText = 'position:fixed;inset:0;width:auto;height:auto;margin:0;border:0;padding:0;z-index:2147483647;background:transparent;touch-action:none';
         const done = (v) => {
           clearTimeout(timer);
           setTimeout(() => d.remove(), 150);
@@ -47,7 +47,14 @@ async function calibrate(env) {
         };
         d.addEventListener('pointerdown', (e) => done({ cx: e.clientX, cy: e.clientY, dpr: window.devicePixelRatio }), true);
         for (const t of ['pointerup', 'click', 'touchstart', 'touchend', 'mousedown', 'mouseup']) d.addEventListener(t, eat, true);
-        document.documentElement.appendChild(d);
+        // An open modal dialog makes everything outside it inert, so the overlay has to live inside it, in the top layer.
+        const modals = document.querySelectorAll('dialog:modal');
+        const over = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+        (over?.closest('dialog:modal') ?? modals[modals.length - 1] ?? document.documentElement).appendChild(d);
+        if (d.showPopover) {
+          d.popover = 'manual';
+          d.showPopover();
+        }
       }),
   );
   await wait(page, 100);
