@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { parseAllowPost, postAllowed, parseFlows, FlowError, flowVerdict, flowCountIssue, loadRunnerFlows } from '../runner/flows.mjs';
 import { textGuard, checkUrl, exitCode } from '../bin/mobile-qa.mjs';
 import { buildSwitches } from '../runner/app-env.mjs';
-import { SLOTS, lockHolder, orphanedLocks, runJobs } from '../bin/app-qa-lib.mjs';
+import { SLOTS, lockHolder, orphanedLocks, releaseTime, runJobs } from '../bin/app-qa-lib.mjs';
 import { chooseIosLane } from '../bin/app-qa-pool.mjs';
 import { clearOldReleases } from '../bin/store-ios.mjs';
 
@@ -156,4 +156,18 @@ test('simulator app: signed like Xcode does it, and flows start only on a simula
   const seq = text('runner/app-ios-seq.sh');
   const check = seq.indexOf('runner/app-ios-net.sh');
   assert.ok(check > 0 && check < seq.indexOf('simctl install'), 'the network check comes before the app');
+});
+
+test('a release that is still being uploaded is not taken for an old one', () => {
+  const now = Date.parse('2026-12-23T07:48:00Z');
+  const at = (min) => new Date(now - min * 60000).toISOString();
+  const draft = (min, tagName = 'app-qa-aq-9') => ({ tagName, name: '', publishedAt: '0001-01-01T00:00:00Z', createdAt: at(min) }); // as gh prints it
+  assert.equal(releaseTime(draft(1)), now - 60000);
+  assert.deepEqual(orphanedLocks([draft(1)], [], now), []);
+  assert.deepEqual(orphanedLocks([draft(20)], [], now), ['app-qa-aq-9'], 'its call died during the upload');
+  assert.equal(lockHolder([draft(2)], now), 'app-qa-aq-9');
+  assert.equal(lockHolder([draft(2), { tagName: 'app-qa-aq-1', name: '', publishedAt: at(1), createdAt: at(4000) }], now), 'app-qa-aq-1', 'the first one published holds the slot');
+  const gone = [];
+  clearOldReleases((args) => (args[1] === 'delete' ? gone.push(args[2]) : JSON.stringify([draft(1, 'store-9')])), () => {}, now);
+  assert.deepEqual(gone, []);
 });
