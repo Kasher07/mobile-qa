@@ -42,6 +42,20 @@ on:
         description: 'Widget plan for shards with pass "widgets" (JSON, bin/app-qa-widgets.mjs); empty = none'
         default: ''
         type: string
+  # app-qa-2.yml calls these jobs with the key of the second slot.
+  workflow_call:
+    inputs:
+      asset_tag: { required: true, type: string }
+      platforms: { required: true, type: string }
+      app_id: { required: true, type: string }
+      ios_runner: { required: true, type: string }
+      shards: { required: true, type: string }
+      ios_groups: { required: true, type: string }
+      reuse: { default: '', type: string }
+      widgets: { default: '', type: string }
+    secrets:
+      APP_QA_KEY: { required: true }
+      APP_QA_CACHE_KEY: { required: false }
 
 permissions:
   contents: read

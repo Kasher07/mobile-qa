@@ -1,0 +1,35 @@
+name: app-qa-2
+run-name: ${{ inputs.request_id }}
+
+# Second slot of app-qa.yml: the same jobs with their own repository key, so that two calls run side by side (SLOTS in bin/app-qa-lib.mjs).
+on:
+  workflow_dispatch:
+    inputs:
+      request_id: { required: true, type: string }
+      asset_tag: { required: true, type: string }
+      platforms: { default: 'ios,android', type: string }
+      app_id: { required: true, type: string }
+      ios_runner: { default: macos-26, type: string }
+      shards: { required: true, type: string }
+      ios_groups: { required: true, type: string }
+      reuse: { default: '', type: string }
+      widgets: { default: '', type: string }
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    uses: ./.github/workflows/app-qa.yml
+    with:
+      asset_tag: ${{ inputs.asset_tag }}
+      platforms: ${{ inputs.platforms }}
+      app_id: ${{ inputs.app_id }}
+      ios_runner: ${{ inputs.ios_runner }}
+      shards: ${{ inputs.shards }}
+      ios_groups: ${{ inputs.ios_groups }}
+      reuse: ${{ inputs.reuse }}
+      widgets: ${{ inputs.widgets }}
+    secrets:
+      APP_QA_KEY: ${{ secrets.APP_QA_KEY_2 }}
+      APP_QA_CACHE_KEY: ${{ secrets.APP_QA_CACHE_KEY }}

@@ -298,9 +298,18 @@ export function codemagic(cm, log) {
 // GitHub's createdAt reflects the target commit's age. Lock expiry needs the release publication time.
 export const releaseTime = (x) => Date.parse(x?.publishedAt || x?.createdAt);
 
-// Background iOS builds have their own key copy and can release the shared lock.
-export function lockHolder(releases, nowMs = Date.now()) {
-  const live = (releases || []).filter((x) => String(x?.tagName || '').startsWith('app-qa-') && !/ios-background$/.test(x?.name || '') && nowMs - releaseTime(x) <= 180 * 60000);
+/** One call at a time per slot: a slot has its own workflow file (so its own run list), repository key and release prefix. */
+export const SLOTS = [
+  { workflow: 'app-qa.yml', secret: 'APP_QA_KEY', prefix: 'app-qa-' },
+  { workflow: 'app-qa-2.yml', secret: 'APP_QA_KEY_2', prefix: 'app-qa2-' },
+];
+
+/** The jobs of a run; GitHub puts "app / " before the names when app-qa-2.yml calls app-qa.yml. */
+export const runJobs = (view) => (view?.jobs || []).map((j) => ({ ...j, name: String(j.name).replace(/^app \/ /, '') }));
+
+// Background iOS builds have their own key copy and can release the slot.
+export function lockHolder(releases, nowMs = Date.now(), prefix = SLOTS[0].prefix) {
+  const live = (releases || []).filter((x) => String(x?.tagName || '').startsWith(prefix) && !/ios-background$/.test(x?.name || '') && nowMs - releaseTime(x) <= 180 * 60000);
   live.sort((a, b) => releaseTime(a) - releaseTime(b) || String(a.tagName).localeCompare(String(b.tagName)));
   return live[0]?.tagName ?? null;
 }
@@ -309,17 +318,17 @@ export function lockHolder(releases, nowMs = Date.now()) {
 export const NO_RUN_SUFFIX = ' no-gh-run';
 
 // Allow time for dispatch and result collection, when a live caller may have no active GitHub run.
-export function orphanedLocks(releases, runs, nowMs = Date.now(), { graceMin = 15, doneMin = 5, runsLimit = 50 } = {}) {
+export function orphanedLocks(releases, runs, nowMs = Date.now(), { graceMin = 15, doneMin = 5, runsLimit = 50, prefix = SLOTS[0].prefix } = {}) {
   const list = runs || [];
   const oldestRun = list.length ? Math.min(...list.map((r) => Date.parse(r.createdAt))) : Infinity;
   const out = [];
   for (const x of releases || []) {
     const tag = String(x?.tagName || '');
-    if (!tag.startsWith('app-qa-') || /ios-background$/.test(x?.name || '') || String(x?.name || '').endsWith(NO_RUN_SUFFIX)) continue;
+    if (!tag.startsWith(prefix) || /ios-background$/.test(x?.name || '') || String(x?.name || '').endsWith(NO_RUN_SUFFIX)) continue;
     const at = releaseTime(x);
     const ageMin = (nowMs - at) / 60000;
     if (!(ageMin > graceMin) || ageMin > 180) continue;
-    const run = list.find((r) => r.displayTitle === tag.slice('app-qa-'.length));
+    const run = list.find((r) => r.displayTitle === tag.slice(prefix.length));
     if (run) {
       if (run.status !== 'completed') continue;
       if ((nowMs - Date.parse(run.updatedAt)) / 60000 <= doneMin) continue;

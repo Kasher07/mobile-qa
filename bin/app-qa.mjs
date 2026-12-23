@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, evidenceJobs, neverStartedJobs, noteQueued, rerunDecision, summarizeFlows, timedOutJobs, unacquiredJobs, codemagic, codemagicConfigs, kitDir, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, openArtifacts, seal, sleep, tarBin } from './app-qa-lib.mjs';
+import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, evidenceJobs, neverStartedJobs, noteQueued, rerunDecision, summarizeFlows, timedOutJobs, unacquiredJobs, codemagic, codemagicConfigs, kitDir, SLOTS, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, runJobs, openArtifacts, seal, sleep, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
@@ -18,7 +18,6 @@ import { exitCodeOfError, finalExitCode, phaseClock, preflight, retryInfraOnce, 
 
 const REPO = process.env.MOBILE_QA_REPO || 'Kasher07/mobile-qa';
 const ACCOUNT = process.env.MOBILE_QA_ACCOUNT || 'Kasher07';
-const WORKFLOW = 'app-qa.yml';
 const log = makeLog('app-qa');
 const FLOWS_RE = /^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$/;
 
@@ -191,8 +190,8 @@ const ghAsync = (args) => new Promise((ok, fail) => execFile('gh', args, { env, 
 // The key goes through stdin, never the command line (other processes and audit logs can read argv).
 if (remoteProbe.ok && ghPlatforms.length) { // an all-Codemagic run needs no GitHub workflow
   try {
-    const state = execFileSync('gh', ['api', 'repos/' + REPO + '/actions/workflows/' + WORKFLOW, '--jq', '.state'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim();
-    if (state !== 'active') remoteProbe = { ok: false, why: 'workflow ' + WORKFLOW + ' is ' + state };
+    const state = execFileSync('gh', ['api', 'repos/' + REPO + '/actions/workflows/' + SLOTS[0].workflow, '--jq', '.state'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim();
+    if (state !== 'active') remoteProbe = { ok: false, why: 'workflow ' + SLOTS[0].workflow + ' is ' + state };
   } catch (e) { remoteProbe = { ok: false, why: String(e.stderr || e.message).split('\n')[0].slice(0, 140) }; }
 }
 const pre = preflight({ plan: Object.fromEntries(platforms.map((p) => [p, plan[p]])), maestroDir, remote: remoteProbe, needCodemagic: { wanted: force?.lane === 'codemagic', have: !force || force.lane !== 'codemagic' || cmConfigs.some((c) => !force.account || c.index === force.account) } });
@@ -201,64 +200,75 @@ if (!pre.ok) {
   process.exit(pre.code);
 }
 const setSecret = (name, hex) => execFileSync('gh', ['secret', 'set', name, '-R', REPO], { env, input: hex, stdio: ['pipe', 'pipe', 'pipe'] });
-const setKey = (hex) => setSecret('APP_QA_KEY', hex);
+let slot = SLOTS[0]; // acquireLock takes the first free one
+let tag = '';
+const setKey = (hex) => setSecret(slot.secret, hex);
 const setCacheKey = () => { try { setSecret('APP_QA_CACHE_KEY', cacheKeyHex()); } catch (e) { log('WARNING: could not set APP_QA_CACHE_KEY, native builds run without the compile cache: ' + String(e.stderr || e.message).slice(0, 150)); } };
 
-// Concurrent GitHub runs share a single repository key.
+// Concurrent GitHub runs of a slot share its repository key.
 const ageMin = (t) => (Date.now() - Date.parse(t)) / 60000;
 // Reserve up to 50 minutes of the caller's 75-minute budget for a full run.
 const LOCK_WAIT_MS = Math.max(0, Number(process.env.APP_QA_LOCK_WAIT_MIN ?? 25)) * 60000;
 // Cleanup can briefly leave a release without a run while the caller still controls the key.
 const ORPHAN_CONFIRM_MS = 30000;
 const orphanSeen = new Map();
-async function sweepAndLock(waitUntil = Math.min(Date.now() + LOCK_WAIT_MS, deadlineAt)) {
+/** Clears what ended calls left in a slot; returns who still holds it. */
+function sweepSlot(l, listed) {
+  const runs = JSON.parse(gh(['run', 'list', '-R', REPO, '-w', l.workflow, '-L', '50', '--json', 'databaseId,displayTitle,status,createdAt,updatedAt']));
+  for (const r of runs) {
+    if (r.status !== 'completed' && ageMin(r.createdAt) > 180) { try { gh(['run', 'cancel', String(r.databaseId), '-R', REPO]); log('cancelled abandoned run ' + r.displayTitle); } catch { /* already ending */ } }
+    if (r.status === 'completed' && ageMin(r.updatedAt) > 30) { try { gh(['run', 'delete', String(r.databaseId), '-R', REPO]); log('deleted leftover run ' + r.displayTitle); } catch { /* gone */ } }
+  }
+  const active = runs.filter((r) => r.status !== 'completed' && ageMin(r.createdAt) <= 180).map((r) => r.displayTitle);
+  // Codemagic has its own key copy and can continue after the GitHub lock is released.
+  const relAge = (x) => (Date.now() - releaseTime(x)) / 60000; // publishedAt: createdAt is the commit's date
+  const orphans = new Set(orphanedLocks(listed, runs, Date.now(), { runsLimit: 50, prefix: l.prefix }));
+  for (const t of [...orphanSeen.keys()]) if (t.startsWith(l.prefix) && !orphans.has(t)) orphanSeen.delete(t);
+  const removed = new Set();
+  for (const t of orphans) {
+    if (!orphanSeen.has(t)) { orphanSeen.set(t, Date.now()); continue; }
+    if (Date.now() - orphanSeen.get(t) < ORPHAN_CONFIRM_MS) continue;
+    try { gh(['release', 'delete', t, '-R', REPO, '--cleanup-tag', '-y']); log('deleted orphaned lock ' + t + ' (its run is gone)'); orphanSeen.delete(t); removed.add(t); } catch { /* gone */ }
+  }
+  const rels = listed.filter((x) => !removed.has(x.tagName) && x.tagName.startsWith(l.prefix) && !(/ios-background$/.test(x.name || '') && relAge(x) <= 180));
+  for (const r of rels.filter((x) => relAge(x) > 180)) { try { gh(['release', 'delete', r.tagName, '-R', REPO, '--cleanup-tag', '-y']); log('deleted leftover release ' + r.tagName); } catch { /* gone */ } }
+  return [...active, ...rels.filter((x) => relAge(x) <= 180).map((x) => x.tagName)];
+}
+
+const listReleases = () => JSON.parse(gh(['release', 'list', '-R', REPO, '-L', '100', '--json', 'tagName,createdAt,publishedAt,name']));
+
+/** Waits for a free slot and points slot and tag at it. */
+async function freeSlot(waitUntil) {
   for (let attempt = 0; ; attempt++) {
-    const runs = JSON.parse(gh(['run', 'list', '-R', REPO, '-w', WORKFLOW, '-L', '50', '--json', 'databaseId,displayTitle,status,createdAt,updatedAt']));
-    for (const r of runs) {
-      if (r.status !== 'completed' && ageMin(r.createdAt) > 180) { try { gh(['run', 'cancel', String(r.databaseId), '-R', REPO]); log('cancelled abandoned run ' + r.displayTitle); } catch { /* already ending */ } }
-      if (r.status === 'completed' && ageMin(r.updatedAt) > 30) { try { gh(['run', 'delete', String(r.databaseId), '-R', REPO]); log('deleted leftover run ' + r.displayTitle); } catch { /* gone */ } }
-    }
-    const active = runs.filter((r) => r.status !== 'completed' && ageMin(r.createdAt) <= 180).map((r) => r.displayTitle);
-    // Codemagic has its own key copy and can continue after the GitHub lock is released.
-    const relAge = (x) => (Date.now() - releaseTime(x)) / 60000; // publishedAt: createdAt is the commit's date
-    const allRels = JSON.parse(gh(['release', 'list', '-R', REPO, '-L', '100', '--json', 'tagName,createdAt,publishedAt,name']));
-    const orphans = new Set(orphanedLocks(allRels, runs, Date.now(), { runsLimit: 50 }));
-    for (const t of [...orphanSeen.keys()]) if (!orphans.has(t)) orphanSeen.delete(t);
-    const removed = new Set();
-    for (const t of orphans) {
-      if (!orphanSeen.has(t)) { orphanSeen.set(t, Date.now()); continue; }
-      if (Date.now() - orphanSeen.get(t) < ORPHAN_CONFIRM_MS) continue;
-      try { gh(['release', 'delete', t, '-R', REPO, '--cleanup-tag', '-y']); log('deleted orphaned lock ' + t + ' (its run is gone)'); orphanSeen.delete(t); removed.add(t); } catch { /* gone */ }
-    }
-    const rels = allRels.filter((x) => !removed.has(x.tagName) && x.tagName.startsWith('app-qa-') && !(/ios-background$/.test(x.name || '') && relAge(x) <= 180));
-    for (const r of rels.filter((x) => relAge(x) > 180)) { try { gh(['release', 'delete', r.tagName, '-R', REPO, '--cleanup-tag', '-y']); log('deleted leftover release ' + r.tagName); } catch { /* gone */ } }
-    const held = [...active, ...rels.filter((x) => relAge(x) <= 180).map((x) => x.tagName)];
-    if (!held.length) return;
-    if (Date.now() >= waitUntil) throw new Error('another app-qa call is still running (' + held.join(', ') + ')');
-    if (attempt === 0) log('waiting for the previous app-qa call to free the repo (' + held.join(', ') + ')');
+    const listed = listReleases();
+    const held = SLOTS.map((l) => sweepSlot(l, listed)); // every slot, so that a rarely used one is cleared too
+    const free = held.findIndex((h) => !h.length);
+    if (free >= 0) { slot = SLOTS[free]; tag = slot.prefix + rid; return; }
+    if (Date.now() >= waitUntil) throw new Error('another app-qa call is still running (' + held.flat().join(', ') + ')');
+    if (attempt === 0) log('waiting for the previous app-qa call to free a slot (' + held.flat().join(', ') + ')');
     await sleep(15000);
   }
 }
 
-// Multiple callers can observe a free repository simultaneously. Only the oldest release may set the shared key.
+// Multiple callers can observe a free slot simultaneously. Only the oldest release may set its key.
 async function acquireLock(createRelease) {
   const waitUntil = Math.min(Date.now() + LOCK_WAIT_MS, deadlineAt); // one deadline for every retry
   const holderNow = async () => {
     for (let t = 0; t < 5; t++) {
-      const rels = JSON.parse(gh(['release', 'list', '-R', REPO, '-L', '100', '--json', 'tagName,createdAt,publishedAt,name']));
-      if (rels.some((x) => x.tagName === tag)) return lockHolder(rels);
+      const rels = listReleases();
+      if (rels.some((x) => x.tagName === tag)) return lockHolder(rels, Date.now(), slot.prefix);
       await sleep(2000); // the list can lag the create by a moment
     }
     return null;
   };
   for (;;) {
-    await sweepAndLock(waitUntil);
+    await freeSlot(waitUntil);
     createRelease();
     // The first listing can omit a recently published competing release.
     let holder = await holderNow();
     if (holder === null || holder === tag) { await sleep(3000); holder = await holderNow(); }
     if (holder === null || holder === tag) return;
-    log('another app-qa call took the repo at the same moment (' + holder + '), waiting');
+    log('another app-qa call took the slot at the same moment (' + holder + '), waiting');
     try { gh(['release', 'delete', tag, '-R', REPO, '--cleanup-tag', '-y']); } catch (e) { throw new Error('could not give the app-qa lock back: ' + String(e.stderr || e.message).slice(0, 150)); }
     if (Date.now() >= waitUntil) throw new Error('could not take the app-qa lock (' + holder + ' holds it)');
     await sleep(5000 + Math.floor(Math.random() * 10000));
@@ -266,7 +276,6 @@ async function acquireLock(createRelease) {
 }
 
 const rid = 'aq-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-' + randomBytes(2).toString('hex');
-const tag = 'app-qa-' + rid;
 const outDir = path.resolve(opts.out || path.join(os.tmpdir(), rid));
 fs.mkdirSync(outDir, { recursive: true });
 try { fs.rmSync(path.join(outDir, 'verdicts.json'), { force: true }); } catch { /* none */ } // a reused --out folder never shows an older run's verdicts
@@ -314,10 +323,10 @@ let cm = null;
 // A successful iOS job can hide failed flows, so preserve its logs alongside failed jobs.
 let nonGreen = false;
 let redShards = [];
-const findRun = () => JSON.parse(gh(['run', 'list', '-R', REPO, '-w', WORKFLOW, '-L', '20', '--json', 'databaseId,displayTitle'])).find((x) => x.displayTitle === rid)?.databaseId ?? null;
+const findRun = () => JSON.parse(gh(['run', 'list', '-R', REPO, '-w', slot.workflow, '-L', '20', '--json', 'databaseId,displayTitle'])).find((x) => x.displayTitle === rid)?.databaseId ?? null;
 async function saveJobLogs() {
   const view = JSON.parse(gh(['run', 'view', String(runId), '-R', REPO, '--json', 'jobs']));
-  const wanted = evidenceJobs(view.jobs, redShards);
+  const wanted = evidenceJobs(runJobs(view), redShards);
   if (!wanted.length) return true;
   const dir = path.join(outDir, 'job-logs');
   fs.mkdirSync(dir, { recursive: true });
@@ -363,9 +372,9 @@ function cleanup() {
       } catch { log('could not delete the run; the next app-qa call removes it: https://github.com/' + REPO + '/actions/runs/' + runId); }
     } else if (dispatched && !runId) log('run of ' + rid + ' not found; the next app-qa call removes it');
     // Deleting the release lets another caller set its key immediately. Rotate ours only while holding the lock.
-    if (keySet && !lockGiven) { try { setKey(randomBytes(32).toString('hex')); } catch (e) { log('WARNING: could not replace APP_QA_KEY: ' + String(e.stderr || e.message).slice(0, 150)); } }
+    if (keySet && !lockGiven) { try { setKey(randomBytes(32).toString('hex')); } catch (e) { log('WARNING: could not replace ' + slot.secret + ': ' + String(e.stderr || e.message).slice(0, 150)); } }
     // The background iOS process deletes the release once Codemagic has fetched it.
-    if (!handedOff) { try { gh(['release', 'delete', tag, '-R', REPO, '--cleanup-tag', '-y']); log('release deleted'); } catch { /* never created, or already gone */ } }
+    if (tag && !handedOff) { try { gh(['release', 'delete', tag, '-R', REPO, '--cleanup-tag', '-y']); log('release deleted'); } catch { /* never created, or already gone */ } }
     fs.rmSync(work, { recursive: true, force: true });
     if (ghDoneFile) { try { fs.writeFileSync(ghDoneFile, ''); } catch { /* it waits, then gives up */ } }
   })();
@@ -396,6 +405,7 @@ async function waitGithub() {
       await sleep(30000);
       continue;
     }
+    v.jobs = runJobs(v);
     const jobs = v.jobs.filter((j) => j.conclusion !== 'skipped');
     const line = jobs.map((j) => j.name + ':' + (j.conclusion || j.status) + (j.steps?.find((s) => s.status === 'in_progress') ? ' (' + j.steps.find((s) => s.status === 'in_progress').name + ')' : '')).join(' | ');
     if (line !== last) { log(line); last = line; }
@@ -503,7 +513,7 @@ try {
       child.unref();
       handedOff = true;
       if (savesSnapshot) writePendingIos(appId, current, rid);
-      // The lock goes to the next call only once this call's GitHub half (Android, which uses APP_QA_KEY) is done.
+      // The slot goes to the next call only once this call's GitHub half (Android, which uses its key) is done.
       if (ghPlatforms.length) renamePending = true;
       else giveLock();
       log('iOS continues in the background; its result: ' + path.join(kitDir(), 'ios-results', rid) + ' (printed by the next app-qa call)');
@@ -521,7 +531,7 @@ try {
     if (longer.length) log('ios flow limits above 480 s: ' + longer.map((s) => s.flow + ' ' + s.timeout + ' s').join(', '));
     // MOBILE_QA_REF: run the workflow (and its runner scripts) of another branch, to try a change of this tool before it reaches main.
     clock.start('dispatch');
-    await retryInfraOnce(async () => gh(['workflow', 'run', WORKFLOW, '-R', REPO, ...(process.env.MOBILE_QA_REF ? ['--ref', process.env.MOBILE_QA_REF] : []), '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
+    await retryInfraOnce(async () => gh(['workflow', 'run', slot.workflow, '-R', REPO, ...(process.env.MOBILE_QA_REF ? ['--ref', process.env.MOBILE_QA_REF] : []), '-f', 'request_id=' + rid, '-f', 'asset_tag=' + tag, '-f', 'platforms=' + ghPlatforms.join(','), '-f', 'app_id=' + appId,
       '-f', 'ios_runner=' + opts.iosRunner, '-f', 'shards=' + JSON.stringify(ghShards), '-f', 'ios_groups=' + JSON.stringify(iosGroups), '-f', 'reuse=' + reuse.filter((p) => ghPlatforms.includes(p)).join(','), ...(wplan ? ['-f', 'widgets=' + JSON.stringify(wplan)] : [])]), { log, label: 'dispatch', canRetry: () => { try { runId = findRun(); } catch { /* unknown: retry */ } return !runId; } }); // a response lost after GitHub took the dispatch must not start a second run
     for (let t = 0; !runId && t < 24; t++) { await sleep(3000); runId = findRun(); }
     if (!runId) throw new Error('run not found');
