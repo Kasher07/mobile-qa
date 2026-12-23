@@ -10,6 +10,8 @@ du -sk "$APP" | awk '{print "app_kb=" $1}' > "$OUT/checks.txt"
 UDID=$(xcrun simctl list devices available -j | node runner/app-ios-device.mjs) || exit 1
 xcrun simctl boot "$UDID" || true
 xcrun simctl bootstatus "$UDID" -b > /dev/null
+# Every run shows the same status bar, so screenshots can be compared and used in a store listing.
+xcrun simctl status_bar "$UDID" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100 || true
 xcrun simctl list devices | grep "$UDID" | sed 's/^ */device=/' >> "$OUT/checks.txt"
 xcrun simctl list devices available | sed -n 's/^ *\(iPhone[^(]*[^ (]\) (.*/available_iphone=\1/p' >> "$OUT/checks.txt"
 if [ "$PASS" = dark ]; then
