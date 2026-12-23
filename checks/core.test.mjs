@@ -12,6 +12,7 @@ import { textGuard, checkUrl, exitCode } from '../bin/mobile-qa.mjs';
 import { buildSwitches } from '../runner/app-env.mjs';
 import { SLOTS, lockHolder, orphanedLocks, runJobs } from '../bin/app-qa-lib.mjs';
 import { chooseIosLane } from '../bin/app-qa-pool.mjs';
+import { clearOldReleases } from '../bin/store-ios.mjs';
 
 const doc = (steps, extra = {}) => ({ flows: [{ name: 'f', start: 'https://a.com/x', steps }], ...extra });
 const bad = (steps, re, extra) => assert.throws(() => parseFlows(doc(steps, extra), {}), (e) => e instanceof FlowError && re.test(e.message), JSON.stringify(steps));
@@ -134,4 +135,14 @@ test('iOS lane: the free minutes Codemagic itself reports decide', async () => {
     rmSync(process.env.LOCALAPPDATA, { recursive: true, force: true });
     if (kit === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = kit;
   }
+});
+
+test('store build: only its own releases older than a day are cleared', () => {
+  const now = Date.parse('2026-12-23T06:00:00Z');
+  const at = (hours) => new Date(now - hours * 3600e3).toISOString();
+  const gone = [];
+  const gh = (args) => (args[1] === 'delete' ? gone.push(args[2]) : JSON.stringify([
+    { tagName: 'store-1', publishedAt: at(30) }, { tagName: 'store-2', publishedAt: at(2) }, { tagName: 'app-qa-aq-1', publishedAt: at(30) }, { tagName: 'v1.0', publishedAt: at(3000) }]));
+  clearOldReleases(gh, () => {}, now);
+  assert.deepEqual(gone, ['store-1']);
 });
