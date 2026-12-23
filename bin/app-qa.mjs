@@ -221,7 +221,7 @@ function sweepSlot(l, listed) {
   }
   const active = runs.filter((r) => r.status !== 'completed' && ageMin(r.createdAt) <= 180).map((r) => r.displayTitle);
   // Codemagic has its own key copy and can continue after the GitHub lock is released.
-  const relAge = (x) => (Date.now() - releaseTime(x)) / 60000; // publishedAt: createdAt is the commit's date
+  const relAge = (x) => (Date.now() - releaseTime(x)) / 60000;
   const orphans = new Set(orphanedLocks(listed, runs, Date.now(), { runsLimit: 50, prefix: l.prefix }));
   for (const t of [...orphanSeen.keys()]) if (t.startsWith(l.prefix) && !orphans.has(t)) orphanSeen.delete(t);
   const removed = new Set();
@@ -270,7 +270,7 @@ async function acquireLock(createRelease) {
     if (holder === null || holder === tag) { await sleep(3000); holder = await holderNow(); }
     if (holder === tag) return;
     log(holder ? 'another app-qa call took the slot at the same moment (' + holder + '), waiting' : 'GitHub does not list the release of this call yet, trying again');
-    try { gh(['release', 'delete', tag, '-R', REPO, '--cleanup-tag', '-y']); } catch (e) { throw new Error('could not give the app-qa lock back: ' + String(e.stderr || e.message).slice(0, 150)); }
+    try { gh(['release', 'delete', tag, '-R', REPO, '--cleanup-tag', '-y']); } catch (e) { if (!/not found/i.test(String(e.stderr))) throw new Error('could not give the app-qa lock back: ' + String(e.stderr || e.message).slice(0, 150)); }
     if (Date.now() >= waitUntil) throw new Error('could not take the app-qa lock (' + (holder ?? 'release never listed') + (holder ? ' holds it)' : ')'));
     await sleep(5000 + Math.floor(Math.random() * 10000));
   }

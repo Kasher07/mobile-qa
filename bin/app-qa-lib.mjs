@@ -304,8 +304,10 @@ export function codemagic(cm, log) {
   };
 }
 
-// GitHub's createdAt reflects the target commit's age. Lock expiry needs the release publication time.
-export const releaseTime = (x) => Date.parse(x?.publishedAt || x?.createdAt);
+// A release is a draft while its files are uploaded; gh then prints year 1 as its publication date.
+const published = (x) => Date.parse(x?.publishedAt) > Date.parse('2020-01-01');
+/** When a release was published (its createdAt is the commit's date), or when a draft was created (there createdAt is its own). */
+export const releaseTime = (x) => Date.parse(published(x) ? x.publishedAt : x?.createdAt);
 
 /** One call at a time per slot: a slot has its own workflow file (so its own run list), repository key and release prefix. */
 export const SLOTS = [
@@ -319,7 +321,7 @@ export const runJobs = (view) => (view?.jobs || []).map((j) => ({ ...j, name: St
 // Background iOS builds have their own key copy and can release the slot.
 export function lockHolder(releases, nowMs = Date.now(), prefix = SLOTS[0].prefix) {
   const live = (releases || []).filter((x) => String(x?.tagName || '').startsWith(prefix) && !/ios-background$/.test(x?.name || '') && nowMs - releaseTime(x) <= 180 * 60000);
-  live.sort((a, b) => releaseTime(a) - releaseTime(b) || String(a.tagName).localeCompare(String(b.tagName)));
+  live.sort((a, b) => published(b) - published(a) || releaseTime(a) - releaseTime(b) || String(a.tagName).localeCompare(String(b.tagName)));
   return live[0]?.tagName ?? null;
 }
 
