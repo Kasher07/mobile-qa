@@ -1,7 +1,9 @@
 // Core checks: pure, no browser, no network. Protected: do not loosen to pass (see AGENTS.md).
 // Logic that fails silently here = the write guard (a page being tested must never be mutated), secret refusal in public input, exit codes.
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -9,6 +11,7 @@ import { parseAllowPost, postAllowed, parseFlows, FlowError, flowVerdict, flowCo
 import { textGuard, checkUrl, exitCode } from '../bin/mobile-qa.mjs';
 import { buildSwitches } from '../runner/app-env.mjs';
 import { SLOTS, lockHolder, orphanedLocks, runJobs } from '../bin/app-qa-lib.mjs';
+import { chooseIosLane } from '../bin/app-qa-pool.mjs';
 
 const doc = (steps, extra = {}) => ({ flows: [{ name: 'f', start: 'https://a.com/x', steps }], ...extra });
 const bad = (steps, re, extra) => assert.throws(() => parseFlows(doc(steps, extra), {}), (e) => e instanceof FlowError && re.test(e.message), JSON.stringify(steps));
@@ -116,5 +119,19 @@ test('app-qa slots: two calls at once never share a key, a run list or a release
   for (const s of SLOTS) {
     const r = spawnSync(process.execPath, [fileURLToPath(new URL('../runner/app-fetch.mjs', import.meta.url))], { env: { ...process.env, ASSET_TAG: s.prefix + 'aq-1234', APP_QA_KEY: '' }, encoding: 'utf8' });
     assert.match(r.stderr, /APP_QA_KEY missing/, 'the runner refuses the release of ' + s.workflow);
+  }
+});
+
+test('iOS lane: the free minutes Codemagic itself reports decide', async () => {
+  const kit = process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA = mkdtempSync(join(tmpdir(), 'mobile-qa-pool-'));
+  try {
+    const lane = async (minutesLeft) => (await chooseIosLane({ configs: [{ index: 1, label: '#1' }], force: null, now: Date.parse('2026-12-23T06:00:00Z'), quota: 500, api: () => ({ listBuilds: async () => [], minutesLeft }) })).lane;
+    assert.equal(await lane(async () => -161), 'github');
+    assert.equal(await lane(async () => 300), 'codemagic');
+    assert.equal(await lane(async () => { throw new Error('HTTP 500'); }), 'codemagic'); // no answer: the build times are counted
+  } finally {
+    rmSync(process.env.LOCALAPPDATA, { recursive: true, force: true });
+    if (kit === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = kit;
   }
 });
