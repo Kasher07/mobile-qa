@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 /** Bump when the runner's build or JS-replacement recipe changes, so old shells are not reused. */
-export const RECIPE = '1';
+export const RECIPE = '2';
 const MEDIA = /\.(png|jpe?g|gif|webp|bmp|svg|ttf|otf|woff2?|db|sqlite|mp3|mp4|m4a|wav|aac|json|lottie|html|pdf)$/i;
 const KEEP = 2;
 

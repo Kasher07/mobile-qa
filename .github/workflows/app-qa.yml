@@ -152,10 +152,13 @@ jobs:
         working-directory: app/ios
         run: |
           WS=$(ls -d *.xcworkspace | head -1); SCHEME="${WS%.xcworkspace}"
+          # Signed ad hoc, as Xcode does for a simulator: an unsigned app has no entitlements and every keychain call in it fails.
           xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO -showBuildTimingSummary build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO -showBuildTimingSummary build > "$RUNNER_TEMP/xcodebuild.log" 2>&1
           rc=$?; grep -E "BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/xcodebuild.log" | tail -1
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
+          if [ -n "$APP" ]; then echo "entitlement sections: $(otool -l "$APP/$(plutil -extract CFBundleExecutable raw "$APP/Info.plist")" | grep -c 'sectname __ent' || true)"; fi
           # The hit rate goes to the sealed build log; the public log gets only the counts.
           ccache -s > "$RUNNER_TEMP/ccache.log" 2>&1 || true
           grep -iE "hit|miss|cache size" "$RUNNER_TEMP/ccache.log" | head -6 || true

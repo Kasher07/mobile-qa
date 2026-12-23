@@ -18,4 +18,6 @@ NODE_ENV=production npx expo export:embed --platform ios --dev false --reset-cac
   --bundle-output "$T/main.jsbundle" --assets-dest "$APP" > "$RUNNER_TEMP/jsbundle.log" 2>&1 || { echo "JS bundle failed"; exit 1; }
 "$HERMESC" -emit-binary -max-diagnostic-width=80 -O -out "$APP/main.jsbundle" "$T/main.jsbundle" >> "$RUNNER_TEMP/jsbundle.log" 2>&1 \
   || { echo "hermesc failed"; exit 1; }
+# The new files break the seal of the ad-hoc signature; the entitlements stay in the binary.
+codesign --force --sign - --preserve-metadata=identifier,entitlements,flags "$APP" > /dev/null 2>&1 || echo "the reused app was not signed again"
 echo "JS replaced in the reused app"

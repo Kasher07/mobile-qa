@@ -47,7 +47,7 @@ workflows:
             ( cd app/ios && env -u APP_QA_KEY pod install > "$RUNNER_TEMP/pods.log" 2>&1 )
             ( cd app/ios && WS=$(ls -d *.xcworkspace | head -1) && env -u APP_QA_KEY xcodebuild -workspace "$WS" -scheme "${WS%.xcworkspace}" \
                 -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-                -derivedDataPath "$RUNNER_TEMP/dd" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
+                -derivedDataPath "$RUNNER_TEMP/dd" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- \
                 COMPILER_INDEX_STORE_ENABLE=NO build > "$RUNNER_TEMP/xcodebuild.log" 2>&1 )
           fi
           APP=$(find "$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator" -maxdepth 1 -name "*.app" | head -1)
