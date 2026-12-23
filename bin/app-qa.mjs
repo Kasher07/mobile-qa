@@ -241,7 +241,8 @@ const listReleases = () => JSON.parse(gh(['release', 'list', '-R', REPO, '-L', '
 async function freeSlot(waitUntil) {
   for (let attempt = 0; ; attempt++) {
     const listed = listReleases();
-    const held = SLOTS.map((l) => sweepSlot(l, listed)); // every slot, so that a rarely used one is cleared too
+    // Every slot, so that a rarely used one is cleared too; one that cannot be read is not free.
+    const held = SLOTS.map((l) => { try { return sweepSlot(l, listed); } catch (e) { return [l.workflow + ' unreadable: ' + String(e.stderr || e.message).split('\n')[0].slice(0, 120)]; } });
     const free = held.findIndex((h) => !h.length);
     if (free >= 0) { slot = SLOTS[free]; tag = slot.prefix + rid; return; }
     if (Date.now() >= waitUntil) throw new Error('another app-qa call is still running (' + held.flat().join(', ') + ')');
@@ -267,15 +268,15 @@ async function acquireLock(createRelease) {
     // The first listing can omit a recently published competing release.
     let holder = await holderNow();
     if (holder === null || holder === tag) { await sleep(3000); holder = await holderNow(); }
-    if (holder === null || holder === tag) return;
-    log('another app-qa call took the slot at the same moment (' + holder + '), waiting');
+    if (holder === tag) return;
+    log(holder ? 'another app-qa call took the slot at the same moment (' + holder + '), waiting' : 'GitHub does not list the release of this call yet, trying again');
     try { gh(['release', 'delete', tag, '-R', REPO, '--cleanup-tag', '-y']); } catch (e) { throw new Error('could not give the app-qa lock back: ' + String(e.stderr || e.message).slice(0, 150)); }
-    if (Date.now() >= waitUntil) throw new Error('could not take the app-qa lock (' + holder + ' holds it)');
+    if (Date.now() >= waitUntil) throw new Error('could not take the app-qa lock (' + (holder ?? 'release never listed') + (holder ? ' holds it)' : ')'));
     await sleep(5000 + Math.floor(Math.random() * 10000));
   }
 }
 
-const rid = 'aq-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-' + randomBytes(2).toString('hex');
+const rid = 'aq-' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + '-' + randomBytes(4).toString('hex');
 const outDir = path.resolve(opts.out || path.join(os.tmpdir(), rid));
 fs.mkdirSync(outDir, { recursive: true });
 try { fs.rmSync(path.join(outDir, 'verdicts.json'), { force: true }); } catch { /* none */ } // a reused --out folder never shows an older run's verdicts
@@ -371,8 +372,8 @@ function cleanup() {
         }
       } catch { log('could not delete the run; the next app-qa call removes it: https://github.com/' + REPO + '/actions/runs/' + runId); }
     } else if (dispatched && !runId) log('run of ' + rid + ' not found; the next app-qa call removes it');
-    // Deleting the release lets another caller set its key immediately. Rotate ours only while holding the lock.
-    if (keySet && !lockGiven) { try { setKey(randomBytes(32).toString('hex')); } catch (e) { log('WARNING: could not replace ' + slot.secret + ': ' + String(e.stderr || e.message).slice(0, 150)); } }
+    // Deleting the release lets another caller set its key immediately. Rotate ours only while holding the slot: a slow collect can lose it to the orphan sweep of a waiting call.
+    if (keySet && !lockGiven) { try { if ([null, tag].includes(lockHolder(listReleases(), Date.now(), slot.prefix))) setKey(randomBytes(32).toString('hex')); } catch (e) { log('WARNING: could not replace ' + slot.secret + ': ' + String(e.stderr || e.message).slice(0, 150)); } }
     // The background iOS process deletes the release once Codemagic has fetched it.
     if (tag && !handedOff) { try { gh(['release', 'delete', tag, '-R', REPO, '--cleanup-tag', '-y']); log('release deleted'); } catch { /* never created, or already gone */ } }
     fs.rmSync(work, { recursive: true, force: true });
