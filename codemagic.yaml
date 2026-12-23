@@ -82,6 +82,8 @@ workflows:
         QA_REPO: Kasher07/mobile-qa
         EXPO_NO_TELEMETRY: '1'
         CI: '1'
+        # eas-cli runs beside the store token: npx takes its newest version that is at least a day old.
+        npm_config_min_release_age: '1'
         FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: '120'
         FASTLANE_XCODEBUILD_SETTINGS_RETRIES: '4'
     scripts:
@@ -124,6 +126,7 @@ workflows:
         QA_REPO: Kasher07/mobile-qa
         EXPO_NO_TELEMETRY: '1'
         CI: '1'
+        npm_config_min_release_age: '1'
     scripts:
       - name: Fetch and decrypt the app
         script: |

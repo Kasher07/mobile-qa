@@ -22,6 +22,9 @@ jobs:
   build:
     runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 120
+    env:
+      # eas-cli runs beside the store token: npx takes its newest version that is at least a day old.
+      npm_config_min_release_age: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
