@@ -98,7 +98,9 @@ export async function chooseIosLane({ configs, force, log, rid = null, now = Dat
     const accounts = await Promise.all(configs.map(async (c) => {
       const base = { index: c.index, label: c.label, quota: c.monthlyMinutes || quota };
       try {
-        const u = usage(await api(c).listBuilds({ sinceMs: monthStartMs(now) }), now);
+        const [builds, left] = await Promise.all([api(c).listBuilds({ sinceMs: monthStartMs(now) }), api(c).minutesLeft().catch(() => null)]);
+        const u = usage(builds, now);
+        if (left !== null) u.minutes = base.quota - left; // Codemagic counts more than the build times add up to
         const claimed = claims.some((x) => x.account === c.index);
         return { ...base, ...u, busy: u.busy || claimed };
       } catch (e) { return { ...base, busy: false, running: null, minutes: 0, error: String(e.message).replace(/\s+/g, ' ').slice(0, 80) }; }

@@ -37,15 +37,6 @@ export function parseArgs(argv) {
   return o;
 }
 
-/** Free Codemagic minutes left this period, from GET /user (billing.usage, seconds); null when the answer has no usage. */
-export function codemagicMinutesLeft(user) {
-  const u = user?.billing?.usage;
-  const used = u?.currentPeriod?.buildTime?.mac_mini_m2_free;
-  const limit = u?.freeLimit?.buildTime;
-  if (!Number.isFinite(used) || !Number.isFinite(limit)) return null;
-  return Math.floor((limit - used) / 60);
-}
-
 export async function pickCodemagicAccount(confs, minutesOf, log = () => {}) {
   let best = null;
   for (const conf of confs) {
@@ -127,7 +118,7 @@ async function main() {
       }
     }
     if (lane === 'codemagic') {
-      const picked = await pickCodemagicAccount(codemagicConfigs(), async (c) => codemagicMinutesLeft((await codemagic(c, log).api('GET', '/user')).user), log);
+      const picked = await pickCodemagicAccount(codemagicConfigs(), (c) => codemagic(c, log).minutesLeft(), log);
       if (!picked) throw new Error('no Codemagic account configured (README: App QA, codemagic.json + codemagic.token)');
       const { conf, left } = picked;
       const cm = codemagic({ ...conf, workflowId: o.platform === 'android' ? 'eas-store-android' : 'eas-store-ios' }, log);

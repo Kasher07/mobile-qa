@@ -204,6 +204,14 @@ export function accountForBuild(confs, st) {
   if (!conf) throw new Error('the Codemagic account of this build (#' + (st.cmAccount ?? '?') + ', app ' + (st.cmAppId ?? '?') + ') is not configured on this machine: build ' + st.buildId + ' keeps running there, read its result in Codemagic');
   return conf;
 }
+/** Free Codemagic minutes left this period, from GET /user (billing.usage, seconds); null when the answer has no usage. */
+export function codemagicMinutesLeft(user) {
+  const u = user?.billing?.usage;
+  const used = u?.currentPeriod?.buildTime?.mac_mini_m2_free;
+  const limit = u?.freeLimit?.buildTime;
+  if (!Number.isFinite(used) || !Number.isFinite(limit)) return null;
+  return Math.floor((limit - used) / 60);
+}
 export function codemagic(cm, log) {
   const api = async (method, url, body) => {
     const r = await fetch('https://api.codemagic.io' + url, { method, headers: { 'x-auth-token': cm.token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -228,6 +236,7 @@ export function codemagic(cm, log) {
     },
     start: async (variables) => (await api('POST', '/builds', { appId: cm.appId, workflowId: cm.workflowId, branch: 'main', environment: { variables } })).buildId,
     cancel: (id) => api('POST', '/builds/' + id + '/cancel'),
+    minutesLeft: async () => codemagicMinutesLeft((await api('GET', '/user')).user),
     // Authentication errors persist across retries, while service interruptions can clear before the deadline.
     async wait(id, { onFetched, notFoundRetryMs = 5000, notFoundWindowMs = 3 * 60000, deadlineMs = 60 * 60000, errorRetryMs = 20000, pollMs = 15000 } = {}) {
       let last = '';
