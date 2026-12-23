@@ -1,10 +1,14 @@
 // Core checks: pure, no browser, no network. Protected: do not loosen to pass (see AGENTS.md).
 // Logic that fails silently here = the write guard (a page being tested must never be mutated), secret refusal in public input, exit codes.
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { parseAllowPost, postAllowed, parseFlows, FlowError, flowVerdict, flowCountIssue, loadRunnerFlows } from '../runner/flows.mjs';
 import { textGuard, checkUrl, exitCode } from '../bin/mobile-qa.mjs';
 import { buildSwitches } from '../runner/app-env.mjs';
+import { SLOTS, lockHolder, orphanedLocks, runJobs } from '../bin/app-qa-lib.mjs';
 
 const doc = (steps, extra = {}) => ({ flows: [{ name: 'f', start: 'https://a.com/x', steps }], ...extra });
 const bad = (steps, re, extra) => assert.throws(() => parseFlows(doc(steps, extra), {}), (e) => e instanceof FlowError && re.test(e.message), JSON.stringify(steps));
@@ -87,4 +91,30 @@ test('build switches: only EXPO_USE_* of the release profile, its own value over
   assert.deepEqual(buildSwitches(eas(undefined)), { EXPO_USE_A: '0', EXPO_USE_B: '1' });
   assert.deepEqual(buildSwitches({ build: { production: { extends: 'production' } } }), {});
   assert.deepEqual(buildSwitches({}), {});
+});
+
+test('app-qa slots: two calls at once never share a key, a run list or a release', () => {
+  const workflow = (s) => readFileSync(new URL('../.github/workflows/' + s.workflow, import.meta.url), 'utf8');
+  assert.equal(new Set(SLOTS.flatMap((s) => [s.workflow, s.secret, s.prefix])).size, SLOTS.length * 3);
+  for (const a of SLOTS) for (const b of SLOTS) if (a !== b) assert.ok(!a.prefix.startsWith(b.prefix), a.prefix + ' reads as ' + b.prefix);
+  const [first, second] = SLOTS.map(workflow);
+  assert.match(second, /uses: \.\/\.github\/workflows\/app-qa\.yml/);
+  assert.ok(second.includes('APP_QA_KEY: ${{ secrets.' + SLOTS[1].secret + ' }}'));
+  assert.ok(!second.includes('secrets.APP_QA_KEY }}'));
+  const used = new Set([...first.slice(first.indexOf('\nenv:')).matchAll(/inputs\.([a-z_]+)/g)].map((m) => m[1]));
+  assert.ok(used.size >= 7);
+  for (const i of used) assert.ok(second.includes(i + ': ${{ inputs.' + i + ' }}'), i + ' does not reach the jobs of the second slot');
+
+  const now = Date.parse('2026-12-23T06:00:00Z');
+  const at = (min) => new Date(now - min * 60000).toISOString();
+  const releases = [{ tagName: 'app-qa-aq-1', name: '', publishedAt: at(40) }, { tagName: 'app-qa2-aq-2', name: '', publishedAt: at(50) }];
+  assert.deepEqual(SLOTS.map((s) => lockHolder(releases, now, s.prefix)), ['app-qa-aq-1', 'app-qa2-aq-2']);
+  assert.deepEqual(SLOTS.map((s) => orphanedLocks(releases, [], now, { prefix: s.prefix })), [['app-qa-aq-1'], ['app-qa2-aq-2']]);
+  assert.deepEqual(orphanedLocks(releases, [{ displayTitle: 'aq-2', status: 'in_progress', createdAt: at(49) }], now, { prefix: SLOTS[1].prefix }), []);
+  assert.deepEqual(runJobs({ jobs: [{ name: 'app / ios shard 0' }, { name: 'android light home' }] }).map((j) => j.name), ['ios shard 0', 'android light home']);
+
+  for (const s of SLOTS) {
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../runner/app-fetch.mjs', import.meta.url))], { env: { ...process.env, ASSET_TAG: s.prefix + 'aq-1234', APP_QA_KEY: '' }, encoding: 'utf8' });
+    assert.match(r.stderr, /APP_QA_KEY missing/, 'the runner refuses the release of ' + s.workflow);
+  }
 });
