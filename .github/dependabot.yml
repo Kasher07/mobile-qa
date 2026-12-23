@@ -1,0 +1,17 @@
+# The actions are pinned by commit, so alerts cannot name them: only these PRs bring a fixed one.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Ho_Chi_Minh }
+    cooldown: { default-days: 1 }
+    open-pull-requests-limit: 3
+    commit-message: { prefix: "chore(deps)" }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Ho_Chi_Minh }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 3
+    commit-message: { prefix: "chore(ci-deps)" }
+    groups:
+      minor-and-patch: { update-types: [minor, patch] }
