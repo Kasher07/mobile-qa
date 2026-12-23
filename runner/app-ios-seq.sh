@@ -18,6 +18,7 @@ else
   sleep 6
   xcrun simctl terminate "$UDID" com.apple.mobilesafari > /dev/null 2>&1 || true
 fi
+bash runner/app-ios-net.sh "$UDID" || { echo "no flow was run: they would all look broken"; exit 1; }
 xcrun simctl install "$UDID" "$APP"
 status=0
 FLOW_TIMEOUT=${APP_QA_FLOW_TIMEOUT:-480}
