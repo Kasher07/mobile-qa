@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 export function checkIosDevice(family) {
-  if (family !== 'iphone' && family !== 'ipad') throw new Error('--ios-device must be iphone or ipad');
+  if (family !== 'iphone' && family !== 'iphone-max' && family !== 'ipad') throw new Error('--ios-device must be iphone, iphone-max or ipad');
   return family;
 }
 
@@ -15,8 +15,9 @@ export function selectSimulator(devices, family = 'iphone') {
     .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
   for (const runtime of runtimes) {
     const available = devices[runtime].filter((device) => device.isAvailable !== false);
-    const match = family === 'ipad'
-      ? available.find((device) => /^iPad(?: |$)/.test(device.name))
+    // The largest iPhone: the size App Store pictures are asked in.
+    const match = family === 'iphone-max' ? available.find((device) => /^iPhone \d+ Pro Max$/.test(device.name))
+      : family === 'ipad' ? available.find((device) => /^iPad(?: |$)/.test(device.name))
       : available.find((device) => /^iPhone \d+( Pro)?$/.test(device.name))
         || available.find((device) => device.name.startsWith('iPhone') && !FOLDABLE.test(device.name));
     if (match) return match.udid;

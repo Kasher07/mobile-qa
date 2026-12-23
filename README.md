@@ -84,7 +84,7 @@ EXPO_TOKEN=... node bin/store-ios.mjs --app <expo project dir> [--profile produc
 ## App QA (bin/app-qa.mjs)
 
 ```bash
-node bin/app-qa.mjs --app <expo project dir> [--changed | --flows a,b [--dark a,b]] [--platforms ios,android] [--ios background|wait] [--ios-on codemagic|codemagic:<n>|github] [--ios-device iphone|ipad] [--ios-shards N] [--widgets all|Name,...] [--full] [--max-min N] [--out DIR]
+node bin/app-qa.mjs --app <expo project dir> [--changed | --flows a,b [--dark a,b]] [--platforms ios,android] [--ios background|wait] [--ios-on codemagic|codemagic:<n>|github] [--ios-device iphone|iphone-max|ipad] [--ios-shards N] [--widgets all|Name,...] [--full] [--max-min N] [--out DIR]
 ```
 
 Two calls run at once: each takes a free slot (`SLOTS` in `bin/app-qa-lib.mjs`: its own workflow file, repository key and release prefix), a third one waits 25 min for one (`APP_QA_LOCK_WAIT_MIN`). Android always runs on the GitHub emulator (one job per flow). iOS picks a runner before every run: the idle **Codemagic account** with the most free minutes (500/month and one build at a time per account; accounts are `codemagic[-<n>].json` + `.token` in `%LOCALAPPDATA%/kit-app-qa`; `bin/app-qa-pool.mjs` decides) with at least 45 left, otherwise **GitHub macOS shards** (flows packed into at most `--ios-shards` jobs, balanced by the last run's durations), never a queue. `--ios-on` forces a lane. A background iOS run records its account in its state file; the wait ends after 60 min at most. `--max-min N` makes the call cancel its own run and exit 2 after N minutes (give N a few minutes less than the caller's own limit).
