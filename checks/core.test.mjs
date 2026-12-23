@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAllowPost, postAllowed, parseFlows, FlowError, flowVerdict, flowCountIssue, loadRunnerFlows } from '../runner/flows.mjs';
 import { textGuard, checkUrl, exitCode } from '../bin/mobile-qa.mjs';
+import { buildSwitches } from '../runner/app-env.mjs';
 
 const doc = (steps, extra = {}) => ({ flows: [{ name: 'f', start: 'https://a.com/x', steps }], ...extra });
 const bad = (steps, re, extra) => assert.throws(() => parseFlows(doc(steps, extra), {}), (e) => e instanceof FlowError && re.test(e.message), JSON.stringify(steps));
@@ -78,4 +79,12 @@ test('exit code: 0 pass, 1 findings, 2 bad input or no verdict (never green by a
   assert.equal(exitCode({ results: [{}], failedRuns: 1, issues: 0, couldNotRun: 0 }), 2);
   assert.equal(exitCode({ results: [{}], failedRuns: 1, issues: 1, couldNotRun: 0 }), 1, 'a real issue is never hidden behind could-not-run');
   assert.equal(exitCode({ results: null }), 2);
+});
+
+test('build switches: only EXPO_USE_* of the release profile, its own value over an inherited one, never a line break', () => {
+  const eas = (production) => ({ build: { base: { env: { EXPO_USE_A: '0', EXPO_USE_B: '1', EXPO_PUBLIC_KEY: 'x', PATH: '/tmp' } }, preview: { env: { EXPO_USE_C: '1' } }, production } });
+  assert.deepEqual(buildSwitches(eas({ extends: 'base', env: { EXPO_USE_B: '2', EXPO_USE_D: '1\nPATH=/tmp' } })), { EXPO_USE_A: '0', EXPO_USE_B: '2' });
+  assert.deepEqual(buildSwitches(eas(undefined)), { EXPO_USE_A: '0', EXPO_USE_B: '1' });
+  assert.deepEqual(buildSwitches({ build: { production: { extends: 'production' } } }), {});
+  assert.deepEqual(buildSwitches({}), {});
 });
