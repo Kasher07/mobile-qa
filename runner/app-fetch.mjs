@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { createDecipheriv } from 'node:crypto';
 import fs from 'node:fs';
+import { buildSwitches } from './app-env.mjs';
 
 const tag = process.env.ASSET_TAG || '';
 const keyHex = process.env.APP_QA_KEY || '';
@@ -34,6 +35,12 @@ fs.mkdirSync('app', { recursive: true });
 execFileSync('tar', ['-xzf', tmp + '/app.tgz', '-C', 'app'], { stdio: 'inherit' });
 fs.rmSync(tmp + '/app.tgz');
 console.log('app unpacked: ' + fs.readdirSync('app').length + ' entries, ' + plain.length + ' bytes');
+const envFile = process.env.GITHUB_ENV || process.env.CM_ENV;
+if (envFile && fs.existsSync('app/eas.json')) {
+  const switches = Object.entries(buildSwitches(JSON.parse(fs.readFileSync('app/eas.json', 'utf8'))));
+  fs.appendFileSync(envFile, switches.map(([k, v]) => k + '=' + v + '\n').join(''));
+  console.log('build switches taken from eas.json: ' + switches.length);
+}
 
 const platform = process.env.SHELL_PLATFORM || '';
 const reuse = (process.env.REUSE || '').split(',');
