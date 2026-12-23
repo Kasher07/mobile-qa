@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { cacheKeyHex, codemagic, codemagicConfigs, makeLog, seal, sleep, tarBin } from './app-qa-lib.mjs';
+import { cacheKeyHex, codemagic, codemagicConfigs, makeLog, releaseTime, seal, sleep, tarBin } from './app-qa-lib.mjs';
 
 const REPO = process.env.MOBILE_QA_REPO || 'Kasher07/mobile-qa';
 const ACCOUNT = process.env.MOBILE_QA_ACCOUNT || 'Kasher07';
@@ -35,6 +35,12 @@ export function parseArgs(argv) {
   if (!/^\d+(\.\d+){0,2}$/.test(o.xcode)) throw new Error('bad --xcode');
   if (!(o.githubQueueMin > 0)) throw new Error('--github-queue-min must be a positive number');
   return o;
+}
+
+/** A killed call leaves its encrypted input behind; no store build lasts a day. */
+export function clearOldReleases(gh, log, now = Date.now()) {
+  const old = JSON.parse(gh(['release', 'list', '-R', REPO, '-L', '100', '--json', 'tagName,createdAt,publishedAt'])).filter((r) => r.tagName.startsWith('store-') && now - releaseTime(r) > 24 * 3600e3);
+  for (const r of old) { gh(['release', 'delete', r.tagName, '-R', REPO, '--yes', '--cleanup-tag']); log('deleted leftover release ' + r.tagName); }
 }
 
 export async function pickCodemagicAccount(confs, minutesOf, log = () => {}) {
@@ -67,6 +73,7 @@ async function main() {
   fs.rmSync(path.join(work, 'app.tgz'));
   log(files.length + ' files packed');
   const tag = 'store-' + new Date().toISOString().replace(/\D/g, '').slice(0, 14) + '-' + randomBytes(2).toString('hex');
+  try { clearOldReleases(gh, log); } catch (e) { log('WARNING: leftover releases not cleared: ' + String(e.stderr || e.message).slice(0, 120)); }
   gh(['release', 'create', tag, path.join(work, 'app.tgz.enc'), '-R', REPO, '--title', tag + ' (temporary)', '--notes', 'temporary encrypted input of a store build', '--prerelease']);
   let released = false;
   const dropRelease = () => { if (released) return; released = true; try { gh(['release', 'delete', tag, '-R', REPO, '--yes', '--cleanup-tag']); log('release deleted'); } catch { log('WARNING: could not delete release ' + tag); } };
