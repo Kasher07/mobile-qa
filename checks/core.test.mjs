@@ -146,3 +146,14 @@ test('store build: only its own releases older than a day are cleared', () => {
   clearOldReleases(gh, () => {}, now);
   assert.deepEqual(gone, ['store-1']);
 });
+
+test('simulator app: signed like Xcode does it, and flows start only on a simulator that reaches the network', () => {
+  const text = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
+  for (const p of ['.github/workflows/app-qa.yml', 'codemagic.yaml']) {
+    assert.ok(!text(p).includes('CODE_SIGNING_ALLOWED=NO'), p + ': an unsigned app has no keychain');
+    assert.match(text(p), /CODE_SIGN_IDENTITY=-/);
+  }
+  const seq = text('runner/app-ios-seq.sh');
+  const check = seq.indexOf('runner/app-ios-net.sh');
+  assert.ok(check > 0 && check < seq.indexOf('simctl install'), 'the network check comes before the app');
+});
