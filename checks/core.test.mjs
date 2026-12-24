@@ -1,7 +1,7 @@
 // Core checks: pure, no browser, no network. Protected: do not loosen to pass (see AGENTS.md).
 // Logic that fails silently here = the write guard (a page being tested must never be mutated), secret refusal in public input, exit codes.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -181,4 +181,24 @@ test('a re-run job leaves two results of one name: only the newest is read', () 
   const ids = (l) => newestArtifacts(l).map((a) => a.id).sort();
   assert.deepEqual(ids(list), [12, 19]);
   assert.deepEqual(ids([...list].reverse()), [12, 19], 'the order of the list does not matter');
+});
+
+test('iOS flows: a simulator that was lost is tried again, a real failure of the app is not', () => {
+  const seq = readFileSync(new URL('../runner/app-ios-seq.sh', import.meta.url), 'utf8').replace(/\r/g, '');
+  const fn = seq.slice(seq.indexOf('infra_failure() {'), seq.indexOf('maestro_once() {'));
+  const verdict = (rc, junit, logText = '') => {
+    const dir = mkdtempSync(join(tmpdir(), 'mqa-infra-'));
+    if (junit) writeFileSync(join(dir, 'junit.xml'), '<testsuites><failure>' + junit + '</failure></testsuites>');
+    writeFileSync(join(dir, 'maestro.log'), logText);
+    const r = spawnSync('bash', ['-c', fn + '\ninfra_failure ' + rc + ' .'], { cwd: dir, encoding: 'utf8' });
+    rmSync(dir, { recursive: true, force: true });
+    assert.equal(r.stderr, '');
+    return r.status === 0;
+  };
+  assert.equal(verdict(1, 'Device became unreachable during setPermissions'), true);
+  assert.equal(verdict(1, 'Assertion is false: id: home is visible'), false);
+  assert.equal(verdict(1, '', 'iOS driver not ready in time'), true);
+  assert.equal(verdict(1, '', 'Unknown flow file'), false);
+  assert.equal(verdict(124, ''), true);
+  assert.equal(verdict(0, ''), false);
 });
