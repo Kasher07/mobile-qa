@@ -349,6 +349,16 @@ export function orphanedLocks(releases, runs, nowMs = Date.now(), { graceMin = 1
   return out;
 }
 
+/** One artifact per name: a re-run job uploads a second one under the same name, and only the newest holds its result. */
+export function newestArtifacts(artifacts) {
+  const byName = new Map();
+  for (const a of artifacts) {
+    const seen = byName.get(a.name);
+    if (!seen || a.created_at > seen.created_at || (a.created_at === seen.created_at && a.id > seen.id)) byName.set(a.name, a);
+  }
+  return [...byName.values()];
+}
+
 // Artifact storage can throttle downloads even after every job succeeds.
 export function transientDownloadError(message) {
   return /\b50[0-4]\b|Egress is over|over the account limit|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|timed? ?out|unexpected EOF/i.test(String(message || ''));

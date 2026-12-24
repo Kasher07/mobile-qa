@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { cacheKeyHex, downloadAll, callDeadline, cancelledFromOutside, clearStaleResults, evidenceJobs, neverStartedJobs, noteQueued, rerunDecision, summarizeFlows, timedOutJobs, unacquiredJobs, codemagic, codemagicConfigs, kitDir, SLOTS, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, runJobs, openArtifacts, seal, sleep, tarBin } from './app-qa-lib.mjs';
+import { cacheKeyHex, downloadAll, newestArtifacts, callDeadline, cancelledFromOutside, clearStaleResults, evidenceJobs, neverStartedJobs, noteQueued, rerunDecision, summarizeFlows, timedOutJobs, unacquiredJobs, codemagic, codemagicConfigs, kitDir, SLOTS, lockHolder, makeLog, NO_RUN_SUFFIX, orphanedLocks, releaseTime, runJobs, openArtifacts, seal, sleep, tarBin } from './app-qa-lib.mjs';
 import { markIosResultSeen, readUnseenIosResults } from './app-qa-ios-results.mjs';
 import { chooseIosLane, parseIosOn } from './app-qa-pool.mjs';
 import { changedSince, describeDecision, fileMapHash, iosRisk, moveLastPass, readLastPass, readPendingIos, snapshot, splitByCoverage, writePendingIos } from './app-qa-select.mjs';
@@ -187,6 +187,23 @@ const env = { ...process.env, GH_TOKEN: token };
 const gh = (args, o = {}) => execFileSync('gh', args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 << 20, ...o });
 // Same, without blocking: the result downloads run side by side.
 const ghAsync = (args) => new Promise((ok, fail) => execFile('gh', args, { env, encoding: 'utf8', maxBuffer: 256 << 20 }, (e, stdout, stderr) => (e ? fail(Object.assign(e, { stderr })) : ok(stdout))));
+/** Streams one artifact to disk and unpacks it into dir. */
+const downloadArtifact = async (id, dir) => {
+  fs.mkdirSync(dir, { recursive: true });
+  const zip = path.join(dir, 'artifact.zip');
+  const fd = fs.openSync(zip, 'w');
+  try {
+    await new Promise((ok, fail) => {
+      let stderr = '';
+      const p = spawn('gh', ['api', 'repos/' + REPO + '/actions/artifacts/' + id + '/zip'], { env, stdio: ['ignore', fd, 'pipe'] });
+      p.stderr.on('data', (d) => { stderr += d; });
+      p.on('error', fail);
+      p.on('close', (c) => (c === 0 ? ok() : fail(Object.assign(new Error('artifact ' + id + ': gh exited ' + c), { stderr }))));
+    });
+  } finally { fs.closeSync(fd); }
+  execFileSync(tarBin, ['-xf', 'artifact.zip'], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] });
+  fs.rmSync(zip, { force: true });
+};
 // The key goes through stdin, never the command line (other processes and audit logs can read argv).
 if (remoteProbe.ok && ghPlatforms.length) { // an all-Codemagic run needs no GitHub workflow
   try {
@@ -466,9 +483,10 @@ async function waitGithub() {
         try { fs.writeFileSync(path.join(outDir, 'failed.log'), gh(['run', 'view', String(runId), '-R', REPO, '--log-failed'])); } catch { /* none */ }
       }
       clock.start('collect');
-      // Each artifact by name, six at a time, retried while GitHub throttles the download (a finished run is worth waiting ~17 min for, never deleted unread).
-      const names = JSON.parse(gh(['api', 'repos/' + REPO + '/actions/runs/' + runId + '/artifacts?per_page=100', '--jq', '[.artifacts[].name]']));
-      await downloadAll(names, (name) => ghAsync(['run', 'download', String(runId), '-R', REPO, '-n', name, '-D', path.join(outDir, name)]), {
+      // Each artifact by id (`gh run download -n` takes every artifact of that name into one folder and stops), six at a time, retried while GitHub throttles the download (a finished run is worth waiting ~17 min for, never deleted unread).
+      const artifacts = newestArtifacts(JSON.parse(gh(['api', 'repos/' + REPO + '/actions/runs/' + runId + '/artifacts?per_page=100', '--jq', '[.artifacts[] | {id, name, created_at}]'])));
+      const idOf = new Map(artifacts.map((a) => [a.name, a.id]));
+      await downloadAll([...idOf.keys()], (name) => downloadArtifact(idOf.get(name), path.join(outDir, name)), {
         concurrency: 6, log, cleanup: (name) => fs.rmSync(path.join(outDir, name), { recursive: true, force: true }),
       });
       return v;
