@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { parseAllowPost, postAllowed, parseFlows, FlowError, flowVerdict, flowCountIssue, loadRunnerFlows } from '../runner/flows.mjs';
 import { textGuard, checkUrl, exitCode } from '../bin/mobile-qa.mjs';
 import { buildSwitches } from '../runner/app-env.mjs';
-import { SLOTS, lockHolder, orphanedLocks, releaseTime, runJobs } from '../bin/app-qa-lib.mjs';
+import { SLOTS, lockHolder, newestArtifacts, orphanedLocks, releaseTime, runJobs } from '../bin/app-qa-lib.mjs';
 import { chooseIosLane } from '../bin/app-qa-pool.mjs';
 import { clearOldReleases } from '../bin/store-ios.mjs';
 
@@ -170,4 +170,15 @@ test('a release that is still being uploaded is not taken for an old one', () =>
   const gone = [];
   clearOldReleases((args) => (args[1] === 'delete' ? gone.push(args[2]) : JSON.stringify([draft(1, 'store-9')])), () => {}, now);
   assert.deepEqual(gone, []);
+});
+
+test('a re-run job leaves two results of one name: only the newest is read', () => {
+  const list = [
+    { id: 11, name: 'res-android-a', created_at: '2026-01-01T10:00:00Z' },
+    { id: 12, name: 'res-ios-1', created_at: '2026-01-01T10:05:00Z' },
+    { id: 19, name: 'res-android-a', created_at: '2026-01-01T10:30:00Z' },
+  ];
+  const ids = (l) => newestArtifacts(l).map((a) => a.id).sort();
+  assert.deepEqual(ids(list), [12, 19]);
+  assert.deepEqual(ids([...list].reverse()), [12, 19], 'the order of the list does not matter');
 });
