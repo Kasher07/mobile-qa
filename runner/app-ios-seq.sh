@@ -39,7 +39,10 @@ verdict() { if [ -n "${JUNIT_VERDICT:-}" ]; then for d in out/ios-*-*/; do [ -s 
 # Driver startup and simulator failures leave the app without a verdict; after one retry a failing JUnit is written (synthetic_junit).
 infra_failure() { # $1 = exit code, $2 = result folder
   [ "$1" = 124 ] && return 0
-  [ "$1" != 0 ] && [ ! -s "$2/junit.xml" ] && grep -qiE "unable to launch|failed to start .*driver|driver .*(did not start|not ready|timed out)|UNAVAILABLE|Connection refused|simulator .*(not booted|shut ?down)" "$2/maestro.log"
+  [ "$1" = 0 ] && return 1
+  # Maestro writes a simulator that a slow runner lost as a failure of the flow.
+  [ -s "$2/junit.xml" ] && { grep -q "<failure>Device became unreachable" "$2/junit.xml"; return; }
+  grep -qiE "unable to launch|failed to start .*driver|driver .*(did not start|not ready|timed out)|UNAVAILABLE|Connection refused|simulator .*(not booted|shut ?down)" "$2/maestro.log"
 }
 maestro_once() { # $1 = result folder, $2 = flow name, $3 = seconds the run may take; appends to maestro.log
   ( cd "$1" && with_timeout "$3" maestro --device "$UDID" test --format junit --output "$1/junit.xml" --test-output-dir "$1/maestro" "$FLOWS/$2.yaml" ) >> "$1/maestro.log" 2>&1
